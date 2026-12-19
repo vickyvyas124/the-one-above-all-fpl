@@ -2437,7 +2437,7 @@ with decide_tab:
                     _optimization_squad, _optimization_players,
                     free_transfers, bank_tenths_current,
                     horizon=int(horizon),
-                    start_gw=int(gw), beam_width=120, candidate_limit=60,
+                    start_gw=int(gw), beam_width=120, candidate_limit=240,
                     paid_transfer_limit=(2 if transfer_hit else 0), allow_hit=transfer_hit,
                     budget_verified=account_snapshot.actionable_transfers_ready,
                     score_roster=_lineup_points_for_roster,
