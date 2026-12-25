@@ -110,7 +110,13 @@ class StatsBombOpenDataAdapter:
         self.session = session or requests.Session()
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = float(timeout_seconds)
-        self.player_id_map = {str(key): int(value) for key, value in (player_id_map or {}).items()}
+        normalized_map = {}
+        for key, value in (player_id_map or {}).items():
+            source_player_id = str(key).strip()
+            if not source_player_id or type(value) is not int or value < 1:
+                raise ValueError("Player ID maps require nonblank source IDs and positive exact FPL IDs.")
+            normalized_map[source_player_id] = value
+        self.player_id_map = normalized_map
 
     def _fetch(self, path: str, *, expected: type, source_timestamp: str | None = None) -> RawDocument | None:
         url = f"{self.base_url}/{path.lstrip('/')}"

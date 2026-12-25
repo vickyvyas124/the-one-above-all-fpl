@@ -9,7 +9,7 @@ from fpl_intelligence.contract import EvidenceClass, EvidenceQuality, PlayerMatc
 
 def observation(
     index: int, *, player_id: str = "source-1", name: str = "Player One",
-    club: str = "North FC", position: str = "Forward",
+    club: str = "North FC", position: str = "Forward", season: str = "2024/2025",
     minutes: float | None = 90.0, started: bool | None = True,
     xg: float | None = 0.1, shots: int | None = 1,
     xa: float | None = 0.0, key_passes: int | None = 0,
@@ -26,7 +26,7 @@ def observation(
             missing.append(field)
     return PlayerMatchObservation(
         schema_version="1.0.0", source_id="statsbomb_open_data",
-        source_player_id=player_id, fpl_player_id=fpl_id, season="2024/2025",
+        source_player_id=player_id, fpl_player_id=fpl_id, season=season,
         gameweek=None, competition_round=str(index + 1), fixture_id=f"fixture-{index}",
         match_date=f"2025-01-{index + 1:02d}", player_name=name, club=club,
         opponent="South FC", position=position, minutes=minutes, started=started,
@@ -155,6 +155,17 @@ class FootballIntelligenceAnalysisTests(unittest.TestCase):
         rows[0] = replace(rows[0], fpl_player_id=999)
         with self.assertRaisesRegex(ValueError, "maps to multiple FPL IDs"):
             analyze_observations(rows)
+
+    def test_mapping_conflicts_are_scoped_to_the_exact_season(self):
+        first_season = sample_player(fpl_id=101)
+        second_season = [
+            replace(row, season="2025/2026", fpl_player_id=202,
+                    fixture_id=f"next-{index}", match_date=f"2026-01-{index + 1:02d}")
+            for index, row in enumerate(sample_player(fpl_id=202))
+        ]
+        result = analyze_observations(first_season + second_season)
+        self.assertEqual(result.analyzed_player_count, 2)
+        self.assertEqual({item.season for item in result.emerging_opportunities}, {"2024/2025", "2025/2026"})
 
     def test_analysis_does_not_infer_gameweek_from_competition_round(self):
         result = analyze_observations(sample_player())

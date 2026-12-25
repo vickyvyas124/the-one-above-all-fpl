@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from datetime import datetime, timezone
 from typing import Iterable, Mapping
 
 from .contract import CONTRACT_VERSION, PlayerMatchObservation, validate_observation
@@ -69,6 +70,10 @@ def bundle_digest(bundle: MatchBundle) -> str:
     return hashlib.sha256(_canonical(metadata)).hexdigest()
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
 def persist_bundle(root: str | Path, bundle: MatchBundle,
                    observations: Iterable[PlayerMatchObservation], *,
                    status: str, warnings: Iterable[str] = ()) -> dict[str, object]:
@@ -105,11 +110,14 @@ def persist_bundle(root: str | Path, bundle: MatchBundle,
         }
 
     digest = bundle_digest(bundle)
-    revision = hashlib.sha256(f"{CONTRACT_VERSION}:{digest}".encode("ascii")).hexdigest()
+    serialized = b"".join(_canonical(row.to_dict()) + b"\n" for row in rows)
+    observation_digest = hashlib.sha256(serialized).hexdigest()
+    revision = hashlib.sha256(
+        f"{CONTRACT_VERSION}:{digest}:{observation_digest}".encode("ascii")
+    ).hexdigest()
     base = root / "derived" / source / competition / season / fixture
     observation_path = base / f"{revision}.observations.jsonl.gz"
     manifest_path = base / f"{revision}.manifest.json"
-    serialized = b"".join(_canonical(row.to_dict()) + b"\n" for row in rows)
     _write_immutable(observation_path, gzip.compress(serialized, mtime=0))
     manifest = {
         "schema_version": CONTRACT_VERSION,
@@ -122,13 +130,25 @@ def persist_bundle(root: str | Path, bundle: MatchBundle,
         "source_match_status": (bundle.match or {}).get("match_status") if isinstance(bundle.match, Mapping) else None,
         "source_timestamp": bundle.source_timestamp,
         "bundle_sha256": digest,
+        "observations_sha256": observation_digest,
         "revision_id": revision,
+        "revision_created_utc": _utc_now(),
         "collection_status": str(status),
         "raw_documents": raw_manifest,
         "observation_count": len(rows),
         "observations_path": observation_path.relative_to(root).as_posix(),
         "warnings": sorted(set(str(item) for item in warnings)),
     }
+    if manifest_path.exists():
+        try:
+            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise StoreError(f"An existing immutable revision manifest is unreadable: {manifest_path}") from exc
+        if existing.get("revision_id") != revision or existing.get("observations_sha256") != observation_digest:
+            raise StoreError(f"An existing revision manifest conflicts with its content address: {manifest_path}")
+        return {"duplicate": True, "manifest_path": str(manifest_path),
+                "observations_path": str(observation_path), "bundle_sha256": digest,
+                "revision_id": revision, "observation_count": len(rows), "manifest": existing}
     manifest_body = _canonical(manifest) + b"\n"
     created = _write_immutable(manifest_path, manifest_body)
     return {"duplicate": not created, "manifest_path": str(manifest_path),

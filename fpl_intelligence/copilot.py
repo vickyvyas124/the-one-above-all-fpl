@@ -6,6 +6,7 @@ not infer identity from names, fetch FPL data, or alter a forecast.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -14,8 +15,10 @@ from pathlib import Path
 import re
 import tempfile
 from typing import Any, Iterable, Mapping
+from urllib.parse import urlparse
 
 from .contract import PlayerMatchObservation
+from .identity import FPLCatalogPlayer, catalog_players_from_records, validate_fpl_player_id_for_season
 
 
 METRICS = frozenset({
@@ -97,6 +100,87 @@ def _read_records(root: str | Path, collection: str) -> list[dict[str, Any]]:
     return records
 
 
+def record_verified_player_catalog(
+    root: str | Path, *, season: str, players: Iterable[FPLCatalogPlayer],
+    source_url: str, source_note: str, verified_by: str, evidence: str,
+    confirmed: bool,
+) -> str:
+    """Store a human-attested season catalogue; no data is fetched or inferred here."""
+    if confirmed is not True:
+        raise ValueError("The player catalogue must be explicitly confirmed by a human reviewer.")
+    values = (season, source_url, source_note, verified_by, evidence)
+    if any(not isinstance(value, str) or not value.strip() for value in values):
+        raise ValueError("Season, catalogue source, reviewer, and verification evidence are required.")
+    parsed_url = urlparse(source_url.strip())
+    if parsed_url.scheme != "https" or not parsed_url.netloc:
+        raise ValueError("Catalogue source must be an HTTPS URL.")
+    season = season.strip()
+    normalized = catalog_players_from_records({
+        "fpl_player_id": player.fpl_player_id,
+        "player_name": player.player_name,
+        "club": player.club,
+        "position": player.position,
+    } for player in players)
+    if not normalized:
+        raise ValueError("The verified season catalogue must contain at least one player.")
+    record = {
+        "schema_version": "1.0", "season": season,
+        "source_url": source_url.strip(), "source_note": source_note.strip(),
+        "verified_by": verified_by.strip(), "verification_evidence": evidence.strip(),
+        "verified_at_utc": _utc_now(), "status": "VERIFIED",
+        "players": [{
+            "fpl_player_id": item.fpl_player_id, "player_name": item.player_name,
+            "club": item.club, "position": item.position,
+        } for item in normalized],
+    }
+    for existing in _read_records(root, "player_catalogs"):
+        if (existing.get("season") == season
+                and existing.get("players") == record["players"]
+                and existing.get("source_url") == record["source_url"]):
+            return _record_id(existing)
+    return _write_record(root, "player_catalogs", record)
+
+
+def load_verified_player_catalog(root: str | Path, season: str) -> dict[str, Any] | None:
+    """Return the latest human-verified catalogue for one exact season, if unambiguous."""
+    candidates = [item for item in _read_records(root, "player_catalogs")
+                  if item.get("season") == season and item.get("status") == "VERIFIED"]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (str(item.get("verified_at_utc") or ""), _record_id(item)))
+    latest_time = candidates[-1].get("verified_at_utc")
+    latest = [item for item in candidates if item.get("verified_at_utc") == latest_time]
+    catalog_signatures = set()
+    for item in latest:
+        players = catalog_players_from_records(item.get("players", []))
+        canonical_players = [{
+            "fpl_player_id": row.fpl_player_id, "player_name": row.player_name,
+            "club": row.club, "position": row.position,
+        } for row in sorted(players, key=lambda player: player.fpl_player_id)]
+        catalog_signatures.add(_record_id(canonical_players))
+    if len(catalog_signatures) != 1:
+        return None
+    selected = latest[-1]
+    players = catalog_players_from_records(selected.get("players", []))
+    return {"catalog_id": _record_id(selected), **selected, "players": players}
+
+
+def list_verified_player_catalogs(root: str | Path) -> list[dict[str, Any]]:
+    """List verified season catalogues without exposing their full player rows."""
+    seasons = sorted({str(item.get("season")) for item in _read_records(root, "player_catalogs")
+                      if item.get("status") == "VERIFIED" and isinstance(item.get("season"), str)})
+    summaries = []
+    for season in seasons:
+        catalog = load_verified_player_catalog(root, season)
+        if catalog is not None:
+            summaries.append({
+                "catalog_id": catalog["catalog_id"], "season": season,
+                "player_count": len(catalog["players"]), "source_url": catalog["source_url"],
+                "verified_by": catalog["verified_by"], "verified_at_utc": catalog["verified_at_utc"],
+            })
+    return summaries
+
+
 def record_verified_mapping(
     root: str | Path, *, source_id: str, season: str, source_player_id: str,
     fpl_player_id: int, source_player_name: str, fpl_player_name: str,
@@ -116,6 +200,10 @@ def record_verified_mapping(
     if type(fpl_player_id) is not int or fpl_player_id < 1:
         raise ValueError("A positive exact FPL player ID is required.")
     source_id, season, source_player_id = source_id.strip(), season.strip(), source_player_id.strip()
+    catalog = load_verified_player_catalog(root, season)
+    if catalog is None or not validate_fpl_player_id_for_season(
+            season, fpl_player_id, catalog["season"], catalog["players"]):
+        raise ValueError("FPL player ID is not present in an unambiguous verified catalogue for this exact season.")
     source_player_name, fpl_player_name = source_player_name.strip(), fpl_player_name.strip()
     verified_by, evidence = verified_by.strip(), evidence.strip()
     key = (source_id, season, source_player_id)
@@ -146,7 +234,14 @@ def resolve_verified_mapping(root: str | Path, *, source_id: str, season: str,
                item.get("source_id") == source_id and item.get("season") == season and
                item.get("source_player_id") == str(source_player_id) and item.get("status") == "VERIFIED"]
     ids = {item.get("fpl_player_id") for item in matches}
-    return next(iter(ids)) if len(ids) == 1 else None
+    if len(ids) != 1:
+        return None
+    fpl_player_id = next(iter(ids))
+    catalog = load_verified_player_catalog(root, season)
+    if catalog is None or not validate_fpl_player_id_for_season(
+            season, fpl_player_id, catalog["season"], catalog["players"]):
+        return None
+    return fpl_player_id
 
 
 def list_verified_mappings(root: str | Path) -> list[dict[str, Any]]:
@@ -154,11 +249,32 @@ def list_verified_mappings(root: str | Path) -> list[dict[str, Any]]:
     mappings = []
     for item in _read_records(root, "mappings"):
         if item.get("status") == "VERIFIED":
+            if resolve_verified_mapping(
+                    root, source_id=str(item.get("source_id") or ""),
+                    season=str(item.get("season") or ""),
+                    source_player_id=str(item.get("source_player_id") or "")) != item.get("fpl_player_id"):
+                continue
             mappings.append({"mapping_id": _record_id(item), **item})
     return sorted(mappings, key=lambda item: (
         item.get("season", ""), item.get("source_player_name", ""),
         item.get("source_player_id", ""), item.get("source_id", ""),
     ))
+
+
+def apply_verified_mappings(
+    root: str | Path, observations: Iterable[PlayerMatchObservation],
+) -> tuple[PlayerMatchObservation, ...]:
+    """Attach only exact-season registry mappings; strip unregistered adapter IDs."""
+    normalized = []
+    for observation in observations:
+        fpl_player_id = resolve_verified_mapping(
+            root, source_id=observation.source_id, season=observation.season,
+            source_player_id=observation.source_player_id,
+        )
+        if fpl_player_id is not None and observation.fpl_player_id not in (None, fpl_player_id):
+            raise CopilotStoreError("Adapter identity conflicts with the verified season-specific mapping.")
+        normalized.append(replace(observation, fpl_player_id=fpl_player_id))
+    return tuple(normalized)
 
 
 def record_user_observation(

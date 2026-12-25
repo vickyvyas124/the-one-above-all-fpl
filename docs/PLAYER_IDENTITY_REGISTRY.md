@@ -1,0 +1,47 @@
+# Season-scoped player identity registry
+
+The football intelligence store can retain human-verified links from a
+provider's exact player ID to an official FPL player ID. The identity key is
+`provider + season + source_player_id`; names and clubs are retained as review
+context and are never identity keys.
+
+## FPL season catalogues
+
+Mapping approval requires an explicitly attested catalogue for the exact
+season. Catalogues are user-provided CSV files with these columns:
+
+```csv
+fpl_player_id,player_name,club,position
+```
+
+`position` is optional. IDs must be positive whole numbers and unique within
+the file. The reviewer supplies an HTTPS source URL, source description,
+verification evidence, and reviewer name, then confirms that the source may be
+stored for this use and that the IDs belong to the selected season. This
+workflow does not fetch FPL data or ship historical catalogue records. A
+missing or ambiguous catalogue blocks mapping approval.
+
+Catalogue and mapping records are immutable content-addressed JSON under the
+configured Co-Pilot store. The default is `.local/football-intelligence`,
+which is ignored by Git. A later catalogue revision for the same season is a
+new record; the latest unambiguous verified revision is used.
+
+## Suggestions and approval
+
+Candidate suggestions compare reference name, club, and position fields for
+review display only. They do not save mappings or enrich observations. The
+reviewer must explicitly select a catalogue FPL ID, provide evidence, and
+confirm the season-specific identity. The reviewer label is self-reported by
+the current single-manager UI; it is not an authenticated account identity.
+
+## Ingestion boundary
+
+Every adapter emits the shared player-match observation contract. Ingestion
+looks up the exact provider, season, and source player ID in the verified
+registry. Only a mapping that also exists in the exact-season FPL catalogue is
+attached. Unregistered adapter-supplied IDs are cleared to unknown. Unmapped
+observations remain stored with `fpl_player_id: null` and a warning.
+
+The registry does not change FPL forecasts, transfers, lineups, or captaincy.
+OpenPlay and Open Matchday adapters are not included; their data permission and
+provenance review remains a separate prerequisite.

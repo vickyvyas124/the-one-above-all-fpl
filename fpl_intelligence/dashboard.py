@@ -62,6 +62,10 @@ def _retrieval_time(manifest: dict[str, Any]) -> str:
     return max(times, default=str(manifest.get("source_timestamp") or ""))
 
 
+def _revision_time(manifest: dict[str, Any]) -> str:
+    return str(manifest.get("revision_created_utc") or _retrieval_time(manifest))
+
+
 def _observation_from_dict(value: dict[str, Any]) -> PlayerMatchObservation:
     prepared = dict(value)
     prepared["completeness"] = EvidenceQuality(prepared["completeness"])
@@ -105,7 +109,7 @@ def load_dashboard_snapshot(root: str | Path | None = None) -> DashboardSnapshot
             season = str(manifest["season_id"])
             fixture = str(manifest["fixture_id"])
             key = (source, competition, season, fixture)
-            current = (_retrieval_time(manifest), path, manifest)
+            current = (_revision_time(manifest), path, manifest)
             if key not in latest or current[0] > latest[key][0]:
                 latest[key] = current
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -124,13 +128,14 @@ def load_dashboard_snapshot(root: str | Path | None = None) -> DashboardSnapshot
         "source_match_status": manifest.get("source_match_status"),
         "collection_status": str(manifest.get("collection_status") or "unknown"),
         "observation_count": manifest.get("observation_count"),
-        "retrieved_at_utc": retrieved or None,
-    } for retrieved, _, manifest in ordered_latest)
+        "retrieved_at_utc": _retrieval_time(manifest) or None,
+    } for _, _, manifest in ordered_latest)
 
     observations: list[PlayerMatchObservation] = []
     statuses: dict[str, int] = {}
     last_success: str | None = None
-    for retrieved, manifest_path, manifest in ordered_latest:
+    for _, manifest_path, manifest in ordered_latest:
+        retrieved = _retrieval_time(manifest)
         status = str(manifest.get("collection_status") or "unknown")
         statuses[status] = statuses.get(status, 0) + 1
         if status in {"data_successfully_collected", "data_incomplete"} and retrieved:
