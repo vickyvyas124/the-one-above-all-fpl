@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,17 +20,18 @@ from fpl_intelligence.copilot import (
 
 
 def observation(*, source_id="statsbomb_open_data", source_player_id="101", season="2024/2025",
-                shots=2, missing=(), fixture="9001"):
+                shots=2, missing=(), fixture="9001", match_date="2099-08-16",
+                retrieved_at="2099-08-17T00:00:00Z"):
     return PlayerMatchObservation(
         schema_version=CONTRACT_VERSION, source_id=source_id, source_player_id=source_player_id,
         fpl_player_id=None, season=season, gameweek=None, competition_round="1",
-        fixture_id=fixture, match_date="2024-08-16", player_name="Source Name",
+        fixture_id=fixture, match_date=match_date, player_name="Source Name",
         club="Club", opponent="Opponent", position="Forward", minutes=90,
         started=True, substitute=False, shots=shots, shots_on_target=1, xg=0.3, xa=0.1,
         key_passes=0, chances_created=0, touches_attacking_area=1, touches_in_box=1,
         progressive_carries=None, progressive_passes=None, defensive_actions=0,
-        role_segments=(), source_timestamp="2024-08-16T22:00:00Z",
-        retrieved_at_utc="2024-08-17T00:00:00Z", source_url="https://example.test/source",
+        role_segments=(), source_timestamp=f"{match_date}T22:00:00Z",
+        retrieved_at_utc=retrieved_at, source_url="https://example.test/source",
         raw_bundle_sha256="a" * 64, completeness=EvidenceQuality.HIGH,
         missing_fields=tuple(missing),
     )
@@ -54,9 +56,10 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
 
     def note(self, **kwargs):
         return record_user_observation(
-            self.root, text="I expect at least two shots in each observed match.",
+            self.root, text="I expect at least two shots in the target match.",
             author="manager", season="2024/2025", fpl_player_id=501,
-            metric="shots", operator="at_least", threshold=2, **kwargs,
+            metric="shots", operator="at_least", threshold=2,
+            target_fixture_id="9001", **kwargs,
         )
 
     def test_mapping_requires_explicit_confirmation_and_is_season_scoped(self):
@@ -97,11 +100,25 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         disagreed = evaluate_user_observation(self.root, note_id, [observation(shots=1)])
         self.assertEqual(disagreed["verdict"], "DISAGREE")
         partial = evaluate_user_observation(self.root, note_id, [
-            observation(shots=3), observation(shots=1, fixture="9002"),
+            observation(shots=3), observation(shots=None, missing=("shots",)),
         ])
         self.assertEqual(partial["verdict"], "PARTIALLY_AGREE")
+        wrong_fixture = evaluate_user_observation(self.root, note_id, [observation(fixture="9002")])
+        self.assertEqual(wrong_fixture["verdict"], "INSUFFICIENT_DATA")
         wrong_season = evaluate_user_observation(self.root, note_id, [observation(season="2023/2024")])
         self.assertEqual(wrong_season["verdict"], "INSUFFICIENT_DATA")
+
+    def test_pre_note_or_same_day_fixture_data_cannot_score_a_forecast(self):
+        self.mapping()
+        note_id = self.note()
+        for row in (
+            observation(match_date="2025-08-16", retrieved_at="2025-08-17T00:00:00Z"),
+            observation(match_date=datetime.now(timezone.utc).date().isoformat(),
+                        retrieved_at="2099-08-17T00:00:00Z"),
+        ):
+            result = evaluate_user_observation(self.root, note_id, [row])
+            self.assertEqual(result["verdict"], "INSUFFICIENT_DATA")
+            self.assertIn("pre-note or same-day", result["reason"])
 
     def test_unknown_metric_does_not_become_zero_or_a_false_disagreement(self):
         self.mapping()
@@ -119,6 +136,13 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         result = evaluate_user_observation(self.root, note_id, [observation()])
         self.assertEqual(result["verdict"], "INSUFFICIENT_DATA")
         self.assertIsNone(list_user_observations(self.root)[0]["claim"])
+
+    def test_structured_claim_requires_one_target_fixture(self):
+        with self.assertRaisesRegex(ValueError, "target one exact source fixture"):
+            record_user_observation(
+                self.root, text="At least two shots", author="manager", season="2024/2025",
+                fpl_player_id=501, metric="shots", operator="at_least", threshold=2,
+            )
 
     def test_user_ai_and_combined_assessments_remain_separate_and_traceable(self):
         note_id = self.note()
