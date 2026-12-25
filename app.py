@@ -42,6 +42,7 @@ from fpl_intelligence.copilot import (
     list_evaluations,
     list_user_observations,
     record_user_assessment,
+    record_manager_reported_outcome,
     record_user_observation,
     record_verified_mapping,
 )
@@ -3502,6 +3503,48 @@ with intelligence_tab:
             _user_verdict = st.selectbox("Your assessment", [
                 "AGREE", "PARTIALLY_AGREE", "DISAGREE", "INSUFFICIENT_DATA",
             ])
+        _selected_note = _note_by_id[_selected_note_id]
+        _selected_claim = _selected_note.get("claim") or {}
+        if _selected_claim:
+            st.markdown("**Record a manager-reported outcome**")
+            st.caption(
+                "Use this for a private, manually checked result when no compatible source row is available. "
+                "It is labelled unverified and never affects FPL projections or recommendations."
+            )
+            try:
+                _note_date = datetime.fromisoformat(
+                    str(_selected_note["created_at_utc"]).replace("Z", "+00:00")
+                ).date()
+                _minimum_outcome_date = _note_date + timedelta(days=1)
+                _today_utc = datetime.now(timezone.utc).date()
+                if _minimum_outcome_date > _today_utc:
+                    st.info("This observation is too recent to have a later match outcome yet.")
+                else:
+                    with st.form("copilot_manual_outcome"):
+                        _manual_value = st.number_input(
+                            f"Observed {_selected_claim['metric']}", min_value=0.0,
+                            value=float(_selected_claim["threshold"]), step=0.1,
+                        )
+                        _manual_match_date = st.date_input(
+                            "Target match date", value=_today_utc,
+                            min_value=_minimum_outcome_date, max_value=_today_utc,
+                        )
+                        _manual_reporter = st.text_input("Reported by", value="Manager")
+                        _manual_evidence = st.text_input(
+                            "How did you observe or check the result?",
+                            placeholder="Personal observation, match report, or other note",
+                        )
+                        _manual_submit = st.form_submit_button("Save manager-reported outcome")
+                    if _manual_submit:
+                        _manual_id = record_manager_reported_outcome(
+                            _copilot_root, note_id=_selected_note_id,
+                            value=float(_manual_value), match_date=_manual_match_date.isoformat(),
+                            reported_by=_manual_reporter, evidence_note=_manual_evidence,
+                        )
+                        st.success(f"Manager-reported outcome saved · `{_manual_id[:12]}`")
+                        st.rerun()
+            except (ValueError, OSError, KeyError, CopilotStoreError) as _manual_outcome_error:
+                st.error(f"Manual outcome capture unavailable: {_manual_outcome_error}")
         if st.button("Compare evidence and record USER / AI / COMBINED", key="copilot_evaluate"):
             try:
                 _fresh_snapshot = load_dashboard_snapshot(_copilot_root)
@@ -3522,6 +3565,7 @@ with intelligence_tab:
                     "AI · deterministic rules, not an LLM": _ai_evaluation["verdict"],
                     "COMBINED": _combined_evaluation["verdict"],
                     "matched evidence rows": _ai_evaluation["evidence_count"],
+                    "evidence": _ai_evaluation["evidence"],
                     "reason": _ai_evaluation["reason"],
                 })
             except (ValueError, OSError, CopilotStoreError) as _evaluation_error:
@@ -3540,6 +3584,8 @@ with intelligence_tab:
             _ledger_rows.append({
                 "Observation": _note_record.get("text", "")[:80],
                 "Target fixture": _claim.get("target_fixture_id", "—"),
+                "Outcome evidence": _channels.get("AI_RULE_BASED", {}).get("evidence", [{}])[0].get("evidence_type", "—")
+                if _channels.get("AI_RULE_BASED", {}).get("evidence") else "—",
                 "USER": _channels.get("USER", {}).get("verdict", "PENDING"),
                 "AI rules": _channels.get("AI_RULE_BASED", {}).get("verdict", "PENDING"),
                 "COMBINED": _channels.get("COMBINED", {}).get("verdict", "PENDING"),

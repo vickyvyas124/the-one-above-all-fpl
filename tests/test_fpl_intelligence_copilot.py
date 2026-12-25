@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fpl_intelligence.contract import CONTRACT_VERSION, EvidenceQuality, PlayerMatchObservation
 from fpl_intelligence.copilot import (
@@ -13,6 +14,7 @@ from fpl_intelligence.copilot import (
     list_evaluations,
     list_user_observations,
     record_user_observation,
+    record_manager_reported_outcome,
     record_user_assessment,
     record_verified_mapping,
     resolve_verified_mapping,
@@ -61,6 +63,10 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
             metric="shots", operator="at_least", threshold=2,
             target_fixture_id="9001", **kwargs,
         )
+
+    def older_note(self):
+        with patch("fpl_intelligence.copilot._utc_now", return_value="2024-01-01T12:00:00+00:00"):
+            return self.note()
 
     def test_mapping_requires_explicit_confirmation_and_is_season_scoped(self):
         with self.assertRaisesRegex(ValueError, "explicitly confirmed"):
@@ -136,6 +142,54 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         result = evaluate_user_observation(self.root, note_id, [observation()])
         self.assertEqual(result["verdict"], "INSUFFICIENT_DATA")
         self.assertIsNone(list_user_observations(self.root)[0]["claim"])
+
+    def test_manager_reported_outcome_is_explicitly_unverified_and_can_start_ledger(self):
+        note_id = self.older_note()
+        outcome_id = record_manager_reported_outcome(
+            self.root, note_id=note_id, value=3, match_date="2024-01-02",
+            reported_by="manager", evidence_note="Watched the match and counted shots",
+        )
+        result = evaluate_user_observation(self.root, note_id, [])
+        self.assertEqual(result["verdict"], "AGREE")
+        self.assertEqual(result["evidence"][0]["evidence_type"], "MANAGER_REPORTED_UNVERIFIED")
+        self.assertEqual(result["evidence"][0]["value"], 3)
+        self.assertEqual(len(outcome_id), 64)
+
+    def test_manager_reported_outcome_requires_post_note_date_and_preserves_conflicts(self):
+        note_id = self.older_note()
+        with self.assertRaisesRegex(ValueError, "after the observation"):
+            record_manager_reported_outcome(
+                self.root, note_id=note_id, value=3,
+                match_date="2024-01-01",
+                reported_by="manager", evidence_note="checked",
+            )
+        record_manager_reported_outcome(
+            self.root, note_id=note_id, value=3, match_date="2024-01-02",
+            reported_by="manager", evidence_note="checked",
+        )
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            record_manager_reported_outcome(
+                self.root, note_id=note_id, value=1, match_date="2024-01-02",
+                reported_by="manager", evidence_note="different check",
+            )
+        with self.assertRaisesRegex(ValueError, "future match"):
+            record_manager_reported_outcome(
+                self.root, note_id=note_id, value=1,
+                match_date=(datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat(),
+                reported_by="manager", evidence_note="future date check",
+            )
+
+    def test_provider_evidence_takes_precedence_over_manager_report(self):
+        self.mapping()
+        note_id = self.older_note()
+        record_manager_reported_outcome(
+            self.root, note_id=note_id, value=1, match_date="2024-01-02",
+            reported_by="manager", evidence_note="checked",
+        )
+        result = evaluate_user_observation(self.root, note_id, [observation(shots=3)])
+        self.assertEqual(result["verdict"], "AGREE")
+        self.assertEqual(len(result["evidence"]), 1)
+        self.assertEqual(result["evidence"][0]["evidence_sha256"], "a" * 64)
 
     def test_structured_claim_requires_one_target_fixture(self):
         with self.assertRaisesRegex(ValueError, "target one exact source fixture"):

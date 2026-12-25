@@ -194,6 +194,56 @@ def _matches(value: float, operator: str, threshold: float) -> bool:
     }[operator]
 
 
+def record_manager_reported_outcome(
+    root: str | Path, *, note_id: str, value: float, match_date: str,
+    reported_by: str, evidence_note: str,
+) -> str:
+    """Store one explicitly manager-reported result for a structured claim.
+
+    This is a local observation, not an official or independently verified
+    statistic. It is kept separate from provider-derived match evidence.
+    """
+    notes = {_record_id(item): item for item in _read_records(root, "notes")}
+    note = notes.get(note_id)
+    if note is None:
+        raise ValueError("Observation note was not found in the local immutable store.")
+    claim = note.get("claim")
+    if not isinstance(claim, dict):
+        raise ValueError("A manager-reported outcome requires a structured claim.")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or value < 0:
+        raise ValueError("Outcome value must be a finite, nonnegative number.")
+    try:
+        parsed_match_date = datetime.strptime(match_date, "%Y-%m-%d").date()
+        note_time = datetime.fromisoformat(str(note["created_at_utc"]).replace("Z", "+00:00"))
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError("Outcome match date or note timestamp is invalid.") from exc
+    if parsed_match_date <= note_time.date():
+        raise ValueError("Outcome must be for a match after the observation was recorded.")
+    if parsed_match_date > datetime.now(timezone.utc).date():
+        raise ValueError("A future match cannot be recorded as an outcome.")
+    if not isinstance(reported_by, str) or not reported_by.strip():
+        raise ValueError("Outcome reporter is required.")
+    if not isinstance(evidence_note, str) or not evidence_note.strip():
+        raise ValueError("Describe how the outcome was observed or checked.")
+    record = {
+        "schema_version": "1.0", "note_id": note_id,
+        "season": note["season"], "target_fixture_id": claim["target_fixture_id"],
+        "fpl_player_id": claim["fpl_player_id"], "metric": claim["metric"],
+        "value": float(value), "match_date": parsed_match_date.isoformat(),
+        "reported_by": reported_by.strip(), "evidence_note": evidence_note.strip(),
+        "evidence_type": "MANAGER_REPORTED_UNVERIFIED", "captured_at_utc": _utc_now(),
+    }
+    existing = [item for item in _read_records(root, "manual_outcomes") if item.get("note_id") == note_id]
+    if existing:
+        current = existing[0]
+        comparable = {key: item for key, item in record.items() if key != "captured_at_utc"}
+        prior = {key: item for key, item in current.items() if key != "captured_at_utc"}
+        if comparable == prior:
+            return _record_id(current)
+        raise ValueError("A different manager-reported outcome already exists for this claim; it was preserved.")
+    return _write_record(root, "manual_outcomes", record)
+
+
 def evaluate_user_observation(
     root: str | Path, note_id: str, observations: Iterable[PlayerMatchObservation],
 ) -> dict[str, Any]:
@@ -238,6 +288,23 @@ def evaluate_user_observation(
                                 "retrieved_at_utc": row.retrieved_at_utc,
                                 "matches": _matches(float(measured), claim["operator"], claim["threshold"]),
                                 "evidence_sha256": row.raw_bundle_sha256})
+        source_known = [item for item in checked if item["value"] is not None]
+        # A manual report is a useful way to start a private learning ledger
+        # when no compatible source row exists, but it must never masquerade
+        # as provider evidence or double-count a provider result.
+        if not source_known:
+            manual_outcomes = [item for item in _read_records(root, "manual_outcomes")
+                               if item.get("note_id") == note_id]
+            if manual_outcomes:
+                checked = []
+            for item in manual_outcomes:
+                checked.append({
+                    "fixture_id": item["target_fixture_id"], "value": item["value"],
+                    "match_date": item["match_date"], "reported_by": item["reported_by"],
+                    "evidence_note": item["evidence_note"],
+                    "evidence_type": item["evidence_type"],
+                    "matches": _matches(float(item["value"]), claim["operator"], claim["threshold"]),
+                })
         known = [item for item in checked if item["value"] is not None]
         outcomes = [item["matches"] for item in known]
         if outcomes and len(outcomes) == len(checked) and all(outcomes):
@@ -251,7 +318,7 @@ def evaluate_user_observation(
         "channel": "AI_RULE_BASED", "verdict": verdict,
         "evidence": checked, "evidence_count": len(checked),
         "reason": (
-            "Deterministic comparison against the exact target fixture using verified, post-note source evidence."
+            "Deterministic comparison against exact target-fixture evidence. Check each evidence_type; manager-reported values are not independently verified."
             if checked else
             "Only pre-note or same-day target-fixture data is present; it cannot score this forecast."
             if skipped_pre_note else
