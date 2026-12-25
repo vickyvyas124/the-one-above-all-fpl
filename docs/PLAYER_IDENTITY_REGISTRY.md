@@ -34,6 +34,15 @@ reviewer must explicitly select a catalogue FPL ID, provide evidence, and
 confirm the season-specific identity. The reviewer label is self-reported by
 the current single-manager UI; it is not an authenticated account identity.
 
+## Source-linked Co-Pilot observations
+
+The Co-Pilot can store a manager-written summary with a publisher name, HTTPS
+source URL, and optional ISO 8601 publication time. These records are marked
+`SOURCE_LINKED_UNVERIFIED`; the app does not fetch or copy article text, infer a
+player identity, or treat the report as verified. A reviewer can open the
+original link and record a separate assessment. These notes do not alter FPL
+forecasts, lineups, transfers, captaincy, or player mappings.
+
 ## Ingestion boundary
 
 Every adapter emits the shared player-match observation contract. Ingestion

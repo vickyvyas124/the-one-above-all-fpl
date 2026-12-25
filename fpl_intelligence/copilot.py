@@ -282,13 +282,48 @@ def record_user_observation(
     fpl_player_id: int | None = None, metric: str | None = None,
     operator: str | None = None, threshold: float | None = None,
     target_fixture_id: str | None = None, source_id: str | None = None,
-    source_player_id: str | None = None,
+    source_player_id: str | None = None, source_name: str | None = None,
+    source_url: str | None = None, source_published_at: str | None = None,
 ) -> str:
-    """Save a human observation and optional structured claim immutably."""
+    """Save a human observation and optional source reference immutably.
+
+    A linked source is evidence for later review, not an independently verified
+    fact. Only the URL and reviewer-provided metadata are stored; article text
+    is not fetched or copied by this function.
+    """
     if not isinstance(text, str) or not text.strip() or not isinstance(author, str) or not author.strip():
         raise ValueError("Observation text and author are required.")
     if not isinstance(season, str) or not season.strip():
         raise ValueError("Season is required; use an explicit source season label.")
+    source_evidence = None
+    if source_url is not None or source_name is not None or source_published_at is not None:
+        if not isinstance(source_name, str) or not source_name.strip():
+            raise ValueError("A source name is required when attaching source evidence.")
+        if not isinstance(source_url, str) or not source_url.strip():
+            raise ValueError("A source URL is required when attaching source evidence.")
+        parsed_url = urlparse(source_url.strip())
+        if (parsed_url.scheme != "https" or not parsed_url.hostname
+                or parsed_url.username is not None or parsed_url.password is not None):
+            raise ValueError("Source evidence must use an HTTPS URL without embedded credentials.")
+        normalized_published_at = None
+        if source_published_at is not None and not isinstance(source_published_at, str):
+            raise ValueError("Source publication time must be ISO 8601 text with a timezone.")
+        if source_published_at is not None and source_published_at.strip():
+            try:
+                parsed_published_at = datetime.fromisoformat(
+                    source_published_at.strip().replace("Z", "+00:00")
+                )
+            except ValueError as exc:
+                raise ValueError("Source publication time must be ISO 8601 with a timezone.") from exc
+            if parsed_published_at.tzinfo is None or parsed_published_at.utcoffset() is None:
+                raise ValueError("Source publication time must include its timezone.")
+            normalized_published_at = parsed_published_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+        source_evidence = {
+            "source_name": source_name.strip(),
+            "source_url": source_url.strip(),
+            "published_at_utc": normalized_published_at,
+            "status": "LINKED_UNVERIFIED",
+        }
     structured = any(value is not None for value in (
         metric, operator, threshold, fpl_player_id, target_fixture_id, source_id,
         source_player_id,
@@ -321,7 +356,8 @@ def record_user_observation(
     record = {
         "schema_version": "1.0", "created_at_utc": _utc_now(), "author": author.strip(),
         "text": text.strip(), "season": season.strip(), "claim": claim,
-        "classification": "USER_OPINION",
+        "classification": "SOURCE_LINKED_UNVERIFIED" if source_evidence else "USER_OPINION",
+        "source_evidence": source_evidence,
     }
     return _write_record(root, "notes", record)
 
