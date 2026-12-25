@@ -7,7 +7,7 @@ from typing import Any, Iterable, Protocol
 
 from .contract import CollectionStatus, PlayerMatchObservation
 from .copilot import apply_verified_mappings
-from .sources.statsbomb_open_data import MatchBundle, SourceDataError
+from .sources.base import MatchBundle, SourceDataError
 from .storage import persist_bundle
 
 

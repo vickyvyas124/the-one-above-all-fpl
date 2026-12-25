@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -11,6 +12,7 @@ from fpl_intelligence.copilot import record_verified_mapping, record_verified_pl
 from fpl_intelligence.dashboard import load_dashboard_snapshot
 from fpl_intelligence.identity import FPLCatalogPlayer
 from fpl_intelligence.ingest import collect_match
+from fpl_intelligence.sources.base import MatchBundle, RawDocument
 from fpl_intelligence.sources.statsbomb_open_data import (
     SourceDataError,
     StatsBombOpenDataAdapter,
@@ -94,6 +96,39 @@ def adapter_for(**kwargs):
 
 
 class FootballIntelligencePhase1Tests(unittest.TestCase):
+    def test_provider_neutral_bundle_uses_shared_ingestion_and_storage(self):
+        body = b'{"match_id": 7}'
+        document = RawDocument(
+            url="https://provider.example/matches/7", body=body,
+            payload={"match_id": 7}, retrieved_at_utc="2025-01-01T00:00:00Z",
+            source_timestamp=None, sha256=hashlib.sha256(body).hexdigest(),
+        )
+        bundle = MatchBundle(
+            source_id="test_provider", competition_id=1, season_id=2025, match_id=7,
+            match={"match_status": "completed"}, events=(), lineups=(),
+            documents={"match": document}, source_timestamp=None,
+        )
+
+        class TestProviderAdapter:
+            def fetch_match_bundle(self, competition_id, season_id, match_id):
+                self.asserted_ids = (competition_id, season_id, match_id)
+                return bundle
+
+            def normalize_match(self, match_bundle):
+                if match_bundle is not bundle:
+                    raise AssertionError("The shared bundle was not passed to normalization.")
+                return ()
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            result = collect_match(
+                TestProviderAdapter(), directory,
+                competition_id=1, season_id=2025, match_id=7,
+            )
+
+        self.assertEqual(result.status, CollectionStatus.DATA_COLLECTED)
+        self.assertEqual(result.observations, 0)
+        self.assertIsNotNone(result.manifest_path)
+
     def test_direct_adapter_mapping_rejects_non_exact_fpl_ids(self):
         for invalid_id in (0, -1, 501.5, True):
             with self.subTest(invalid_id=invalid_id):

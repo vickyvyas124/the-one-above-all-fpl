@@ -42,6 +42,12 @@ registry. Only a mapping that also exists in the exact-season FPL catalogue is
 attached. Unregistered adapter-supplied IDs are cleared to unknown. Unmapped
 observations remain stored with `fpl_player_id: null` and a warning.
 
+Provider adapters pass a common `MatchBundle` and `RawDocument` through
+`fpl_intelligence.sources.base`; shared ingestion and storage do not depend on
+the StatsBomb implementation. A new provider still needs its own permitted
+fetcher and normalizer, and must preserve source timestamps and exact raw
+response bytes for the existing provenance checks.
+
 The registry does not change FPL forecasts, transfers, lineups, or captaincy.
 OpenPlay and Open Matchday adapters are not included; their data permission and
 provenance review remains a separate prerequisite.
