@@ -43,6 +43,11 @@ player identity, or treat the report as verified. A reviewer can open the
 original link and record a separate assessment. These notes do not alter FPL
 forecasts, lineups, transfers, captaincy, or player mappings.
 
+Human source reviews are separate append-only records with one of three
+statuses: `SUPPORTS_SUMMARY`, `CONTRADICTS_SUMMARY`, or `UNCERTAIN`. Each review
+requires a reviewer and a description of what was checked. A review does not
+rewrite the original note or promote it to verified provider evidence.
+
 ## Ingestion boundary
 
 Every adapter emits the shared player-match observation contract. Ingestion

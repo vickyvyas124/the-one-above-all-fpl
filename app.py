@@ -40,6 +40,7 @@ from fpl_intelligence.copilot import (
     combine_assessments,
     evaluate_user_observation,
     list_evaluations,
+    list_source_reviews,
     list_verified_player_catalogs,
     list_manager_reported_outcomes,
     list_verified_mappings,
@@ -49,6 +50,7 @@ from fpl_intelligence.copilot import (
     record_manager_reported_outcome,
     record_verified_player_catalog,
     record_user_observation,
+    record_source_review,
     record_verified_mapping,
 )
 from fpl_intelligence.ingest import collect_match
@@ -3635,13 +3637,48 @@ with intelligence_tab:
         _selected_note = _note_by_id[_selected_note_id]
         _selected_source_evidence = _selected_note.get("source_evidence")
         if isinstance(_selected_source_evidence, dict):
-            st.info("Source-linked observation · unverified")
+            st.info("Source link attached · still unverified")
             st.caption(
                 f"{_selected_source_evidence.get('source_name', 'Source')} · "
                 f"published {_selected_source_evidence.get('published_at_utc') or 'time unknown'}"
             )
             if _selected_source_evidence.get("source_url"):
                 st.link_button("Open original source", _selected_source_evidence["source_url"])
+            _source_reviews = sorted(
+                list_source_reviews(_copilot_root, note_id=_selected_note_id),
+                key=lambda _review: _review.get("reviewed_at_utc", ""),
+            )
+            if _source_reviews:
+                _latest_source_review = _source_reviews[-1]
+                st.caption(
+                    f"Latest manager review: {_latest_source_review['status']} · "
+                    f"{_latest_source_review['reviewer']} · {_latest_source_review['reviewed_at_utc']}"
+                )
+                st.write(_latest_source_review["evidence_note"])
+            with st.form("copilot_source_review"):
+                _source_review_col1, _source_review_col2 = st.columns(2)
+                with _source_review_col1:
+                    _source_reviewer = st.text_input("Reviewer", value="Manager")
+                with _source_review_col2:
+                    _source_review_status = st.selectbox("Does the source support the summary?", [
+                        "SUPPORTS_SUMMARY", "CONTRADICTS_SUMMARY", "UNCERTAIN",
+                    ])
+                _source_review_evidence = st.text_area(
+                    "What did you check?",
+                    placeholder="Read the linked announcement; the wording supports the summary.",
+                )
+                _source_review_submit = st.form_submit_button("Save human source review")
+            if _source_review_submit:
+                try:
+                    _source_review_id = record_source_review(
+                        _copilot_root, note_id=_selected_note_id,
+                        status=_source_review_status, reviewer=_source_reviewer,
+                        evidence_note=_source_review_evidence,
+                    )
+                    st.success(f"Human review saved · `{_source_review_id[:12]}`")
+                    st.rerun()
+                except (ValueError, OSError, CopilotStoreError) as _source_review_error:
+                    st.error(f"Source review not saved: {_source_review_error}")
         _selected_claim = _selected_note.get("claim") or {}
         if _selected_claim:
             st.markdown("**Record a manager-reported outcome**")

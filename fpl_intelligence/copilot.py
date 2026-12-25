@@ -28,6 +28,7 @@ METRICS = frozenset({
 })
 OPERATORS = frozenset({"at_least", "at_most", "greater_than", "less_than", "equals"})
 _VERDICTS = frozenset({"AGREE", "PARTIALLY_AGREE", "DISAGREE", "INSUFFICIENT_DATA"})
+_SOURCE_REVIEW_STATUSES = frozenset({"SUPPORTS_SUMMARY", "CONTRADICTS_SUMMARY", "UNCERTAIN"})
 
 
 class CopilotStoreError(RuntimeError):
@@ -510,6 +511,38 @@ def evaluate_user_observation(
 
 def list_user_observations(root: str | Path) -> list[dict[str, Any]]:
     return _read_records(root, "notes")
+
+
+def list_source_reviews(root: str | Path, *, note_id: str | None = None) -> list[dict[str, Any]]:
+    """List append-only human reviews of source-linked notes."""
+    reviews = _read_records(root, "source_reviews")
+    if note_id is not None:
+        reviews = [item for item in reviews if item.get("note_id") == note_id]
+    return reviews
+
+
+def record_source_review(
+    root: str | Path, *, note_id: str, status: str, reviewer: str, evidence_note: str,
+) -> str:
+    """Append a human review without changing the source note or FPL engine."""
+    notes = {_record_id(item): item for item in _read_records(root, "notes")}
+    note = notes.get(note_id)
+    if note is None:
+        raise ValueError("Observation note was not found in the local immutable store.")
+    if not isinstance(note.get("source_evidence"), dict):
+        raise ValueError("A source review requires a note with linked source evidence.")
+    if not isinstance(status, str) or status not in _SOURCE_REVIEW_STATUSES:
+        raise ValueError("Choose SUPPORTS_SUMMARY, CONTRADICTS_SUMMARY, or UNCERTAIN.")
+    if not isinstance(reviewer, str) or not reviewer.strip():
+        raise ValueError("Reviewer name is required.")
+    if not isinstance(evidence_note, str) or not evidence_note.strip():
+        raise ValueError("Describe what you checked before recording a source review.")
+    return _write_record(root, "source_reviews", {
+        "schema_version": "1.0", "note_id": note_id,
+        "reviewed_at_utc": _utc_now(), "reviewer": reviewer.strip(),
+        "status": status, "evidence_note": evidence_note.strip(),
+        "evidence_type": "HUMAN_REVIEW",
+    })
 
 
 def list_evaluations(root: str | Path) -> list[dict[str, Any]]:
