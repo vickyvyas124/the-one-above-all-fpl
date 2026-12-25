@@ -35,6 +35,7 @@ from fpl_transfer import (
     pounds_millions_to_tenths,
 )
 from fpl_intelligence.dashboard import default_store_path, load_dashboard_snapshot
+from fpl_intelligence.forecast_outcomes import find_forecast_outcome
 from fpl_intelligence.copilot import (
     CopilotStoreError,
     combine_assessments,
@@ -3583,7 +3584,7 @@ with intelligence_tab:
             )
         _note_text = st.text_area("Your summary in your own words" if _note_has_source else "Observation or hypothesis")
         _note_metric = _note_operator = _note_threshold = None
-        _note_target_fixture = None
+        _note_target_fixture = _note_target_gameweek = None
         if _note_has_claim:
             _claim_col1, _claim_col2, _claim_col3 = st.columns(3)
             with _claim_col1:
@@ -3599,6 +3600,20 @@ with intelligence_tab:
                 "Exact target StatsBomb match ID",
                 help="Use the exact source match ID. The evaluator requires this player's post-note evidence from this fixture.",
             )
+            _target_gameweek_options = sorted({
+                int(_event["id"]) for _event in events
+                if isinstance(_event, dict) and str(_event.get("id", "")).isdigit()
+                and 1 <= int(_event["id"]) <= 38
+            })
+            if _target_gameweek_options:
+                _note_target_gameweek = st.selectbox(
+                    "Target FPL Gameweek for saved forecast comparison",
+                    options=_target_gameweek_options,
+                    index=_target_gameweek_options.index(int(gw)) if int(gw) in _target_gameweek_options else 0,
+                    help="The exact saved model snapshot will be shown if one exists for this player and Gameweek.",
+                )
+            else:
+                st.caption("No FPL Gameweek catalogue is available for linking a saved prediction snapshot.")
         _note_clicked = st.form_submit_button("Save private observation")
     if _note_clicked:
         try:
@@ -3612,6 +3627,8 @@ with intelligence_tab:
                 source_name=_note_source_name,
                 source_url=_note_source_url,
                 source_published_at=_note_source_published_at,
+                target_gameweek=_note_target_gameweek,
+                model_version=APP_VERSION if _note_target_gameweek is not None else None,
             )
             _save_label = "Source-linked observation saved as unverified" if _note_has_source else "Observation saved"
             st.success(f"{_save_label} · `{_new_note_id[:12]}`")
@@ -3680,6 +3697,38 @@ with intelligence_tab:
                 except (ValueError, OSError, CopilotStoreError) as _source_review_error:
                     st.error(f"Source review not saved: {_source_review_error}")
         _selected_claim = _selected_note.get("claim") or {}
+        _target_gw_value = _selected_claim.get("target_gameweek")
+        if type(_target_gw_value) is int and 1 <= _target_gw_value <= 38:
+            _target_gw = _target_gw_value
+            _target_event = next((
+                _event for _event in events
+                if isinstance(_event, dict) and str(_event.get("id")) == str(_target_gw)
+            ), None)
+            _target_deadline = _target_event.get("deadline_time") if _target_event else None
+            if _target_deadline:
+                _forecast_rows = forecast_log.to_dict("records") if isinstance(forecast_log, pd.DataFrame) else []
+                try:
+                    _snapshot_link = find_forecast_outcome(
+                        _forecast_rows, season=_selected_note["season"],
+                        gameweek=_target_gw, fpl_player_id=int(_selected_claim["fpl_player_id"]),
+                        model_version=str(_selected_claim["model_version"]),
+                        deadline_utc=str(_target_deadline),
+                    )
+                    st.markdown("**Saved FPL prediction and outcome · read only**")
+                    st.caption("Exact season, Gameweek, FPL player ID, and model version match. This audit view does not affect recommendations.")
+                    if _snapshot_link.status in {"OUTCOME_RECORDED", "AWAITING_OUTCOME"}:
+                        _snapshot_col1, _snapshot_col2, _snapshot_col3 = st.columns(3)
+                        _snapshot_col1.metric("Saved prediction", f"{_snapshot_link.forecast_points:.2f} pts")
+                        _snapshot_col2.metric(
+                            "Recorded actual", f"{_snapshot_link.actual_points:.2f} pts"
+                            if _snapshot_link.actual_points is not None else "Pending"
+                        )
+                        _snapshot_col3.metric("Snapshot", _snapshot_link.status.replace("_", " "))
+                        st.caption(f"Captured {_snapshot_link.forecast_created_utc} · deadline {_snapshot_link.deadline_utc}")
+                    else:
+                        st.info(f"No usable prediction outcome link: {_snapshot_link.status.replace('_', ' ').lower()}.")
+                except (TypeError, ValueError, KeyError) as _forecast_link_error:
+                    st.info(f"Prediction outcome link unavailable: {_forecast_link_error}")
         if _selected_claim:
             st.markdown("**Record a manager-reported outcome**")
             st.caption(

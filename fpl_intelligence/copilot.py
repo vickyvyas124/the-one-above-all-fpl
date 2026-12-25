@@ -285,6 +285,7 @@ def record_user_observation(
     target_fixture_id: str | None = None, source_id: str | None = None,
     source_player_id: str | None = None, source_name: str | None = None,
     source_url: str | None = None, source_published_at: str | None = None,
+    target_gameweek: int | None = None, model_version: str | None = None,
 ) -> str:
     """Save a human observation and optional source reference immutably.
 
@@ -327,7 +328,7 @@ def record_user_observation(
         }
     structured = any(value is not None for value in (
         metric, operator, threshold, fpl_player_id, target_fixture_id, source_id,
-        source_player_id,
+        source_player_id, target_gameweek, model_version,
     ))
     claim = None
     if structured:
@@ -340,6 +341,12 @@ def record_user_observation(
         if (not isinstance(source_id, str) or not source_id.strip()
                 or not isinstance(source_player_id, str) or not source_player_id.strip()):
             raise ValueError("A structured claim requires one exact source player identity.")
+        if target_gameweek is not None and (type(target_gameweek) is not int or not 1 <= target_gameweek <= 38):
+            raise ValueError("Target Gameweek must be an exact integer from 1 to 38.")
+        if target_gameweek is not None and (not isinstance(model_version, str) or not model_version.strip()):
+            raise ValueError("A prediction-linked claim requires its exact model version.")
+        if model_version is not None and (not isinstance(model_version, str) or not model_version.strip()):
+            raise ValueError("Model version must be nonblank text.")
         if resolve_verified_mapping(
             root, source_id=source_id.strip(), season=season.strip(),
             source_player_id=source_player_id.strip(),
@@ -353,7 +360,9 @@ def record_user_observation(
                  "operator": operator, "threshold": float(threshold),
                  "target_fixture_id": target_fixture_id.strip(),
                  "source_id": source_id.strip(),
-                 "source_player_id": source_player_id.strip()}
+                 "source_player_id": source_player_id.strip(),
+                 "target_gameweek": target_gameweek,
+                 "model_version": model_version.strip() if model_version else None}
     record = {
         "schema_version": "1.0", "created_at_utc": _utc_now(), "author": author.strip(),
         "text": text.strip(), "season": season.strip(), "claim": claim,

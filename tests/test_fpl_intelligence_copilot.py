@@ -251,6 +251,19 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         self.assertEqual(len(list_user_observations(self.root)), 1)
         self.assertEqual(len(list_evaluations(self.root)), 1)
 
+    def test_structured_claim_can_store_exact_prediction_snapshot_key(self):
+        self.mapping()
+        note_id = record_user_observation(
+            self.root, text="At least two shots in the target match.", author="manager",
+            season="2024/2025", fpl_player_id=501, metric="shots", operator="at_least",
+            threshold=2, target_fixture_id="9001", source_id="statsbomb_open_data",
+            source_player_id="101", target_gameweek=9, model_version="v3.0",
+        )
+        note = next(item for item in list_user_observations(self.root) if item.get("claim"))
+        self.assertTrue((self.root / "copilot" / "notes" / f"{note_id}.json").is_file())
+        self.assertEqual(note["claim"]["target_gameweek"], 9)
+        self.assertEqual(note["claim"]["model_version"], "v3.0")
+
     def test_rule_verdicts_use_only_exact_verified_season_mapping(self):
         self.mapping()
         note_id = self.note()
