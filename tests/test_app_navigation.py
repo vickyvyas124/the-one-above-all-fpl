@@ -217,9 +217,11 @@ class DashboardNavigationAppTests(unittest.TestCase):
             self.assertFalse(app.exception, [item.message for item in app.exception])
             self.assertEqual(
                 [tab.label for tab in app.tabs],
-                ["Decide", "Squad", "Fixtures", "Model", "Football Intelligence"],
+                ["Decide", "Squad", "Fixtures", "Model", "Football Intelligence", "FPL Co-Pilot", "Research Lab"],
             )
             self.assertTrue(any("No local football intelligence dataset" in item.value for item in app.tabs[4].info))
+            self.assertTrue(any("FPL Co-Pilot" in str(item.value) for item in app.tabs[5].markdown))
+            self.assertTrue(any("Research Lab" in str(item.value) for item in app.tabs[6].markdown))
             model_tab = app.tabs[3]
             xi_table = next(
                 item for item in model_tab.dataframe
