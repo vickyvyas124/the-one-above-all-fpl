@@ -5,7 +5,6 @@ and season catalogue is source-controlled and must be inspected before use.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -20,6 +19,7 @@ from ..contract import (
     PlayerMatchObservation,
     validate_observation,
 )
+from .base import MatchBundle, RawDocument, SourceDataError
 
 
 SOURCE_ID = "statsbomb_open_data"
@@ -31,33 +31,6 @@ ON_TARGET_OUTCOMES = {"Goal", "Saved"}
 NOT_COMPLETED_STATUSES = {
     "scheduled", "not started", "in progress", "postponed", "abandoned", "cancelled",
 }
-
-
-class SourceDataError(RuntimeError):
-    """The source response could not be safely parsed or validated."""
-
-
-@dataclass(frozen=True)
-class RawDocument:
-    url: str
-    body: bytes
-    payload: Any
-    retrieved_at_utc: str
-    source_timestamp: str | None
-    sha256: str
-
-
-@dataclass(frozen=True)
-class MatchBundle:
-    source_id: str
-    competition_id: int
-    season_id: int
-    match_id: int
-    match: Mapping[str, Any] | None
-    events: tuple[Mapping[str, Any], ...] | None
-    lineups: tuple[Mapping[str, Any], ...] | None
-    documents: Mapping[str, RawDocument]
-    source_timestamp: str | None
 
 
 def _utc_now() -> str:

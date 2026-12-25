@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Iterable, Mapping
 
 from .contract import CONTRACT_VERSION, PlayerMatchObservation, validate_observation
-from .sources.statsbomb_open_data import MatchBundle
+from .sources.base import MatchBundle
 
 
 class StoreError(RuntimeError):
