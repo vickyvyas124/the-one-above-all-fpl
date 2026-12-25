@@ -13,6 +13,7 @@ from fpl_intelligence.copilot import (
     combine_assessments,
     list_evaluations,
     list_manager_reported_outcomes,
+    list_source_reviews,
     list_verified_mappings,
     list_verified_player_catalogs,
     load_verified_player_catalog,
@@ -20,6 +21,7 @@ from fpl_intelligence.copilot import (
     list_user_observations,
     record_user_observation,
     record_manager_reported_outcome,
+    record_source_review,
     record_user_assessment,
     record_verified_mapping,
     resolve_verified_mapping,
@@ -113,6 +115,54 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
                 self.root, text="A reported update.", author="manager", season="2026/2027",
                 source_name="Example Club", source_url="https://club.example/news",
                 source_published_at="2026-12-25T18:30:00",
+            )
+
+    def test_source_reviews_are_append_only_and_do_not_change_note_verification(self):
+        note_id = record_user_observation(
+            self.root, text="Club update reports a player is doubtful.", author="manager",
+            season="2026/2027", source_name="Example Club",
+            source_url="https://club.example/news/player-update",
+        )
+        first_id = record_source_review(
+            self.root, note_id=note_id, status="SUPPORTS_SUMMARY", reviewer="Manager",
+            evidence_note="The club statement uses the same availability wording.",
+        )
+        second_id = record_source_review(
+            self.root, note_id=note_id, status="UNCERTAIN", reviewer="Manager",
+            evidence_note="The statement does not say whether the player will miss the match.",
+        )
+        reviews = list_source_reviews(self.root, note_id=note_id)
+        self.assertEqual(len(reviews), 2)
+        self.assertEqual({review["status"] for review in reviews}, {"SUPPORTS_SUMMARY", "UNCERTAIN"})
+        self.assertEqual({review["evidence_type"] for review in reviews}, {"HUMAN_REVIEW"})
+        self.assertEqual(len({first_id, second_id}), 2)
+        stored_note = next(item for item in list_user_observations(self.root)
+                           if item.get("source_evidence", {}).get("source_url"))
+        self.assertEqual(stored_note["classification"], "SOURCE_LINKED_UNVERIFIED")
+        self.assertEqual(stored_note["source_evidence"]["status"], "LINKED_UNVERIFIED")
+
+    def test_source_review_rejects_notes_without_sources_and_missing_evidence(self):
+        regular_note_id = record_user_observation(
+            self.root, text="A private opinion.", author="manager", season="2026/2027",
+        )
+        with self.assertRaisesRegex(ValueError, "linked source evidence"):
+            record_source_review(
+                self.root, note_id=regular_note_id, status="UNCERTAIN", reviewer="Manager",
+                evidence_note="Checked.",
+            )
+        source_note_id = record_user_observation(
+            self.root, text="A reported update.", author="manager", season="2026/2027",
+            source_name="Example Club", source_url="https://club.example/news",
+        )
+        with self.assertRaisesRegex(ValueError, "Choose SUPPORTS_SUMMARY"):
+            record_source_review(
+                self.root, note_id=source_note_id, status="APPROVED", reviewer="Manager",
+                evidence_note="Checked.",
+            )
+        with self.assertRaisesRegex(ValueError, "Describe what you checked"):
+            record_source_review(
+                self.root, note_id=source_note_id, status="UNCERTAIN", reviewer="Manager",
+                evidence_note="  ",
             )
 
     def test_mapping_requires_explicit_confirmation_and_is_season_scoped(self):
