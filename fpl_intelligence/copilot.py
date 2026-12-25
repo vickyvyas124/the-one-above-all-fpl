@@ -153,25 +153,31 @@ def record_user_observation(
     root: str | Path, *, text: str, author: str, season: str,
     fpl_player_id: int | None = None, metric: str | None = None,
     operator: str | None = None, threshold: float | None = None,
+    target_fixture_id: str | None = None,
 ) -> str:
     """Save a human observation and optional structured claim immutably."""
     if not isinstance(text, str) or not text.strip() or not isinstance(author, str) or not author.strip():
         raise ValueError("Observation text and author are required.")
     if not isinstance(season, str) or not season.strip():
         raise ValueError("Season is required; use an explicit source season label.")
-    structured = any(value is not None for value in (metric, operator, threshold, fpl_player_id))
+    structured = any(value is not None for value in (
+        metric, operator, threshold, fpl_player_id, target_fixture_id,
+    ))
     claim = None
     if structured:
         if type(fpl_player_id) is not int or fpl_player_id < 1:
             raise ValueError("A structured claim requires an exact positive FPL player ID.")
         if metric not in METRICS or operator not in OPERATORS:
             raise ValueError("Choose a supported measured metric and comparison operator.")
+        if not isinstance(target_fixture_id, str) or not target_fixture_id.strip():
+            raise ValueError("A structured claim must target one exact source fixture ID.")
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
             raise ValueError("Claim threshold must be a finite nonnegative number.")
         if not math.isfinite(float(threshold)):
             raise ValueError("Claim threshold must be finite.")
         claim = {"fpl_player_id": fpl_player_id, "metric": metric,
-                 "operator": operator, "threshold": float(threshold)}
+                 "operator": operator, "threshold": float(threshold),
+                 "target_fixture_id": target_fixture_id.strip()}
     record = {
         "schema_version": "1.0", "created_at_utc": _utc_now(), "author": author.strip(),
         "text": text.strip(), "season": season.strip(), "claim": claim,
@@ -199,9 +205,12 @@ def evaluate_user_observation(
     claim = note.get("claim")
     verdict = "INSUFFICIENT_DATA"
     checked: list[dict[str, Any]] = []
+    skipped_pre_note = False
     if isinstance(claim, dict):
+        note_time = datetime.fromisoformat(str(note["created_at_utc"]).replace("Z", "+00:00"))
         for row in observations:
-            if row.season != note["season"] or row.source_id == "":
+            if (row.season != note["season"] or row.source_id == ""
+                    or row.fixture_id != claim.get("target_fixture_id")):
                 continue
             mapped = resolve_verified_mapping(
                 root, source_id=row.source_id, season=row.season,
@@ -209,12 +218,24 @@ def evaluate_user_observation(
             )
             if mapped != claim["fpl_player_id"]:
                 continue
+            try:
+                match_day = datetime.fromisoformat(row.match_date).date()
+                retrieved_at = datetime.fromisoformat(row.retrieved_at_utc.replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                continue
+            if retrieved_at.tzinfo is None:
+                continue
+            if match_day <= note_time.date() or retrieved_at <= note_time:
+                skipped_pre_note = True
+                continue
             measured = getattr(row, claim["metric"], None)
             if measured is None:
                 checked.append({"fixture_id": row.fixture_id, "value": None,
                                 "evidence_sha256": row.raw_bundle_sha256})
             else:
                 checked.append({"fixture_id": row.fixture_id, "value": float(measured),
+                                "match_date": row.match_date,
+                                "retrieved_at_utc": row.retrieved_at_utc,
                                 "matches": _matches(float(measured), claim["operator"], claim["threshold"]),
                                 "evidence_sha256": row.raw_bundle_sha256})
         known = [item for item in checked if item["value"] is not None]
@@ -229,8 +250,13 @@ def evaluate_user_observation(
         "schema_version": "1.0", "note_id": note_id, "evaluated_at_utc": _utc_now(),
         "channel": "AI_RULE_BASED", "verdict": verdict,
         "evidence": checked, "evidence_count": len(checked),
-        "reason": ("Deterministic comparison of the structured claim with verified, season-matched source metrics."
-                   if checked else "No source observations matched an explicitly verified season-specific player mapping."),
+        "reason": (
+            "Deterministic comparison against the exact target fixture using verified, post-note source evidence."
+            if checked else
+            "Only pre-note or same-day target-fixture data is present; it cannot score this forecast."
+            if skipped_pre_note else
+            "No post-note evidence matched the target fixture and an explicitly verified season-specific player mapping."
+        ),
     }
     result_id = _write_record(root, "evaluations", result)
     return {"evaluation_id": result_id, **result}

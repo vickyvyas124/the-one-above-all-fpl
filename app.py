@@ -3379,6 +3379,7 @@ with intelligence_tab:
             )
         _note_text = st.text_area("Observation or hypothesis")
         _note_metric = _note_operator = _note_threshold = None
+        _note_target_fixture = None
         if _note_has_claim:
             _claim_col1, _claim_col2, _claim_col3 = st.columns(3)
             with _claim_col1:
@@ -3390,6 +3391,10 @@ with intelligence_tab:
                 _note_operator = st.selectbox("Claim", ["at_least", "at_most", "greater_than", "less_than", "equals"])
             with _claim_col3:
                 _note_threshold = st.number_input("Threshold", min_value=0.0, value=1.0, step=0.1)
+            _note_target_fixture = st.text_input(
+                "Exact target StatsBomb match ID",
+                help="The evaluator only scores this fixture, and only when its source match date is after this note.",
+            )
         _note_clicked = st.form_submit_button("Save private observation")
     if _note_clicked:
         try:
@@ -3397,6 +3402,7 @@ with intelligence_tab:
                 _copilot_root, text=_note_text, author=_note_author, season=_note_season,
                 fpl_player_id=int(_note_player_id) if _note_has_claim else None,
                 metric=_note_metric, operator=_note_operator, threshold=_note_threshold,
+                target_fixture_id=_note_target_fixture,
             )
             st.success(f"Observation saved · `{_new_note_id[:12]}`")
         except (ValueError, OSError, CopilotStoreError) as _note_error:
@@ -3407,8 +3413,9 @@ with intelligence_tab:
         # The content-addressed filename is the stable note ID used by the ledger.
         _note_files = sorted((_copilot_root / "copilot" / "notes").glob("*.json"))
         _note_ids = [path.stem for path in _note_files]
-        _note_labels = {path.stem: f"{json.loads(path.read_text(encoding='utf-8')).get('text', '')[:70]} · {path.stem[:10]}"
-                        for path in _note_files}
+        _note_by_id = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in _note_files}
+        _note_labels = {note_id: f"{record.get('text', '')[:70]} · {note_id[:10]}"
+                        for note_id, record in _note_by_id.items()}
         _evaluation_col1, _evaluation_col2 = st.columns([2, 1])
         with _evaluation_col1:
             _selected_note_id = st.selectbox("Observation", _note_ids,
@@ -3442,8 +3449,25 @@ with intelligence_tab:
             except (ValueError, OSError, CopilotStoreError) as _evaluation_error:
                 st.error(f"Evaluation could not be saved: {_evaluation_error}")
         _saved_evaluations = list_evaluations(_copilot_root)
-        if _saved_evaluations:
-            st.caption(f"Append-only evaluation ledger: {len(_saved_evaluations)} records.")
+        _evaluation_by_note = {}
+        for _evaluation in _saved_evaluations:
+            _channels = _evaluation_by_note.setdefault(_evaluation["note_id"], {})
+            _prior = _channels.get(_evaluation["channel"])
+            if _prior is None or _evaluation.get("evaluated_at_utc", "") > _prior.get("evaluated_at_utc", ""):
+                _channels[_evaluation["channel"]] = _evaluation
+        _ledger_rows = []
+        for _note_id, _note_record in _note_by_id.items():
+            _claim = _note_record.get("claim") or {}
+            _channels = _evaluation_by_note.get(_note_id, {})
+            _ledger_rows.append({
+                "Observation": _note_record.get("text", "")[:80],
+                "Target fixture": _claim.get("target_fixture_id", "—"),
+                "USER": _channels.get("USER", {}).get("verdict", "PENDING"),
+                "AI rules": _channels.get("AI_RULE_BASED", {}).get("verdict", "PENDING"),
+                "COMBINED": _channels.get("COMBINED", {}).get("verdict", "PENDING"),
+            })
+        st.caption(f"Append-only evaluation ledger: {len(_saved_evaluations)} records.")
+        st.dataframe(pd.DataFrame(_ledger_rows), width="stretch", hide_index=True)
     if _intelligence_snapshot.warnings:
         with st.expander("Data-quality warnings", expanded=False):
             for _warning in _intelligence_snapshot.warnings[:20]:
