@@ -385,7 +385,7 @@ class DashboardNavigationAppTests(unittest.TestCase):
             app = AppTest.from_file(str(app_path), default_timeout=60).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         status_strip = next(item.value for item in app.markdown if "class='status-strip'" in str(item.value))
-        self.assertIn("unavailable · check public picks", status_strip)
+        self.assertIn("MANUAL CONFIRMATION NEEDED · GW", status_strip)
         verdict = next(item.value for item in app.tabs[0].markdown if "verdict-card" in str(item.value))
         self.assertIn("VERIFY DATA", verdict)
         self.assertIn("No example or saved squad is substituted", verdict)
@@ -401,7 +401,7 @@ class DashboardNavigationAppTests(unittest.TestCase):
             app = AppTest.from_file(str(app_path), default_timeout=60).run()
             self.assertFalse(app.exception, [item.message for item in app.exception])
             _status_strip = next(item.value for item in app.markdown if "class='status-strip'" in str(item.value))
-            self.assertIn("auto-reconstructed from GW1 · provisional until GW2 picks publish", _status_strip)
+            self.assertIn("RECONSTRUCTED FROM PUBLIC TRANSFERS · GW2", _status_strip)
             self.assertTrue(any(
                 {"Player", "Club"}.issubset(item.value.columns)
                 for item in app.tabs[2].dataframe
