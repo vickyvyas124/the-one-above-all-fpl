@@ -84,6 +84,37 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         with patch("fpl_intelligence.copilot._utc_now", return_value="2024-01-01T12:00:00+00:00"):
             return self.note()
 
+    def test_source_linked_observation_keeps_provenance_and_unverified_status(self):
+        note_id = record_user_observation(
+            self.root, text="Club update says the midfielder is doubtful; verify before using.",
+            author="manager", season="2026/2027", source_name="Example Club",
+            source_url="https://club.example/news/player-update",
+            source_published_at="2026-12-25T18:30:00+01:00",
+        )
+        note = next(item for item in list_user_observations(self.root)
+                    if item.get("source_evidence", {}).get("source_url"))
+        self.assertTrue((self.root / "copilot" / "notes" / f"{note_id}.json").is_file())
+        self.assertEqual(note["classification"], "SOURCE_LINKED_UNVERIFIED")
+        self.assertEqual(note["source_evidence"]["source_name"], "Example Club")
+        self.assertEqual(note["source_evidence"]["published_at_utc"], "2026-12-25T17:30:00+00:00")
+        self.assertEqual(note["source_evidence"]["status"], "LINKED_UNVERIFIED")
+        self.assertIsNone(note["claim"])
+
+    def test_source_linked_observation_rejects_unsafe_or_unverifiable_links(self):
+        for source_url in ("http://club.example/news", "https://user:pass@club.example/news"):
+            with self.subTest(source_url=source_url):
+                with self.assertRaisesRegex(ValueError, "HTTPS URL"):
+                    record_user_observation(
+                        self.root, text="A reported update.", author="manager", season="2026/2027",
+                        source_name="Example Club", source_url=source_url,
+                    )
+        with self.assertRaisesRegex(ValueError, "include its timezone"):
+            record_user_observation(
+                self.root, text="A reported update.", author="manager", season="2026/2027",
+                source_name="Example Club", source_url="https://club.example/news",
+                source_published_at="2026-12-25T18:30:00",
+            )
+
     def test_mapping_requires_explicit_confirmation_and_is_season_scoped(self):
         with self.assertRaisesRegex(ValueError, "explicitly confirmed"):
             record_verified_mapping(

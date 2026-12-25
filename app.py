@@ -3546,6 +3546,22 @@ with intelligence_tab:
                 "Attach a structured, testable metric claim",
                 disabled=not bool(_verified_mapping_options),
             )
+        _note_has_source = st.checkbox("Link a news item or other source (unverified)")
+        _note_source_name = _note_source_url = _note_source_published_at = None
+        if _note_has_source:
+            st.caption(
+                "Write a short summary in your own words. The link is retained for review; "
+                "the article is not fetched, copied, or treated as a verified fact."
+            )
+            _source_col1, _source_col2 = st.columns(2)
+            with _source_col1:
+                _note_source_name = st.text_input("Publisher or source name")
+            with _source_col2:
+                _note_source_url = st.text_input("Original source URL (HTTPS)")
+            _note_source_published_at = st.text_input(
+                "Publication time (ISO 8601 with timezone; optional)",
+                placeholder="2026-12-25T18:30:00+00:00",
+            )
         _selected_mapping_id = None
         _note_season = st.text_input("Source season", placeholder="2024/2025", disabled=_note_has_claim)
         if _note_has_claim:
@@ -3563,7 +3579,7 @@ with intelligence_tab:
                 f"Exact source identity: {_selected_mapping['source_id']} / "
                 f"{_selected_mapping['source_player_id']} · FPL ID {_selected_mapping['fpl_player_id']}"
             )
-        _note_text = st.text_area("Observation or hypothesis")
+        _note_text = st.text_area("Your summary in your own words" if _note_has_source else "Observation or hypothesis")
         _note_metric = _note_operator = _note_threshold = None
         _note_target_fixture = None
         if _note_has_claim:
@@ -3591,8 +3607,12 @@ with intelligence_tab:
                 target_fixture_id=_note_target_fixture,
                 source_id=_selected_mapping["source_id"] if _note_has_claim else None,
                 source_player_id=_selected_mapping["source_player_id"] if _note_has_claim else None,
+                source_name=_note_source_name,
+                source_url=_note_source_url,
+                source_published_at=_note_source_published_at,
             )
-            st.success(f"Observation saved · `{_new_note_id[:12]}`")
+            _save_label = "Source-linked observation saved as unverified" if _note_has_source else "Observation saved"
+            st.success(f"{_save_label} · `{_new_note_id[:12]}`")
         except (ValueError, OSError, CopilotStoreError) as _note_error:
             st.error(f"Observation not saved: {_note_error}")
     _saved_notes = list_user_observations(_copilot_root)
@@ -3613,6 +3633,15 @@ with intelligence_tab:
                 "AGREE", "PARTIALLY_AGREE", "DISAGREE", "INSUFFICIENT_DATA",
             ])
         _selected_note = _note_by_id[_selected_note_id]
+        _selected_source_evidence = _selected_note.get("source_evidence")
+        if isinstance(_selected_source_evidence, dict):
+            st.info("Source-linked observation · unverified")
+            st.caption(
+                f"{_selected_source_evidence.get('source_name', 'Source')} · "
+                f"published {_selected_source_evidence.get('published_at_utc') or 'time unknown'}"
+            )
+            if _selected_source_evidence.get("source_url"):
+                st.link_button("Open original source", _selected_source_evidence["source_url"])
         _selected_claim = _selected_note.get("claim") or {}
         if _selected_claim:
             st.markdown("**Record a manager-reported outcome**")
