@@ -91,6 +91,26 @@ def adapter_for(**kwargs):
 
 
 class FootballIntelligencePhase1Tests(unittest.TestCase):
+    def test_match_catalogue_lists_exact_source_ids_and_status(self):
+        catalogue = adapter_for().fetch_match_catalogue(1, 2)
+        self.assertEqual(len(catalogue), 1)
+        self.assertEqual(catalogue[0]["match_id"], 9001)
+        self.assertEqual(catalogue[0]["match_status"], "available")
+        self.assertEqual(catalogue[0]["home_team"], "Home FC")
+        self.assertEqual(catalogue[0]["away_team"], "Away FC")
+
+    def test_match_catalogue_rejects_duplicate_ids_and_unknown_status(self):
+        with self.assertRaisesRegex(SourceDataError, "duplicated in the catalogue"):
+            adapter_for(matches=MATCHES + [dict(MATCHES[0])]).fetch_match_catalogue(1, 2)
+        unknown = dict(MATCHES[0])
+        unknown["match_status"] = "mystery"
+        with self.assertRaisesRegex(SourceDataError, "unknown or missing completion status"):
+            adapter_for(matches=[unknown]).fetch_match_catalogue(1, 2)
+        malformed_date = dict(MATCHES[0])
+        malformed_date["match_date"] = "2025-13-40"
+        with self.assertRaisesRegex(SourceDataError, "malformed match date"):
+            adapter_for(matches=[malformed_date]).fetch_match_catalogue(1, 2)
+
     def test_normalizes_measured_metrics_and_keeps_fpl_gameweek_unknown(self):
         adapter = adapter_for()
         bundle = adapter.fetch_match_bundle(1, 2, 9001)

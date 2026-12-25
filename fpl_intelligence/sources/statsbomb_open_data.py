@@ -143,6 +143,48 @@ class StatsBombOpenDataAdapter:
             raise SourceDataError("StatsBomb competition catalogue is unavailable.")
         return _list_payload(document.payload, "competition catalogue"), document
 
+    def fetch_match_catalogue(self, competition_id: int, season_id: int) -> tuple[dict[str, Any], ...]:
+        """Return validated match selectors for one explicitly chosen competition and season."""
+        if min(int(competition_id), int(season_id)) <= 0:
+            raise ValueError("Competition and season identifiers must be positive.")
+        document = self._fetch(
+            f"matches/{int(competition_id)}/{int(season_id)}.json", expected=list,
+        )
+        if document is None:
+            raise SourceDataError("The selected StatsBomb competition/season catalogue is unavailable.")
+        matches = _list_payload(document.payload, "match catalogue")
+        seen: set[int] = set()
+        result = []
+        for match in matches:
+            raw_id = match.get("match_id")
+            if type(raw_id) is not int or raw_id < 1:
+                raise SourceDataError("StatsBomb match catalogue has a missing or invalid match ID.")
+            if raw_id in seen:
+                raise SourceDataError(f"StatsBomb match ID is duplicated in the catalogue: {raw_id}.")
+            seen.add(raw_id)
+            status = str(match.get("match_status") or "").strip().lower()
+            if status not in {"available", "completed"} | NOT_COMPLETED_STATUSES:
+                raise SourceDataError(f"StatsBomb match {raw_id} has an unknown or missing completion status.")
+            home = match.get("home_team") if isinstance(match.get("home_team"), dict) else {}
+            away = match.get("away_team") if isinstance(match.get("away_team"), dict) else {}
+            date = match.get("match_date")
+            if date is not None:
+                try:
+                    datetime.strptime(date, "%Y-%m-%d")
+                except (TypeError, ValueError) as exc:
+                    raise SourceDataError(f"StatsBomb match {raw_id} has a malformed match date.") from exc
+            result.append({
+                "match_id": raw_id,
+                "match_date": date,
+                "match_week": match.get("match_week"),
+                "match_status": status,
+                "home_team": str(home.get("home_team_name") or "Unknown home team"),
+                "away_team": str(away.get("away_team_name") or "Unknown away team"),
+            })
+        return tuple(sorted(result, key=lambda item: (
+            str(item["match_date"] or "9999-99-99"), item["match_id"],
+        )))
+
     def fetch_match_bundle(self, competition_id: int, season_id: int, match_id: int) -> MatchBundle:
         if min(int(competition_id), int(season_id), int(match_id)) <= 0:
             raise ValueError("Competition, season, and match identifiers must be positive.")

@@ -3193,6 +3193,16 @@ def _cached_football_intelligence_snapshot(store_path):
     return load_dashboard_snapshot(store_path)
 
 
+@st.cache_data(ttl=3600, max_entries=1, show_spinner=False)
+def _cached_statsbomb_competitions():
+    return tuple(StatsBombOpenDataAdapter().fetch_competitions()[0])
+
+
+@st.cache_data(ttl=3600, max_entries=16, show_spinner=False)
+def _cached_statsbomb_match_catalogue(competition_id, season_id):
+    return StatsBombOpenDataAdapter().fetch_match_catalogue(competition_id, season_id)
+
+
 with intelligence_tab:
     st.subheader("Football Intelligence")
     st.caption(
@@ -3311,30 +3321,98 @@ with intelligence_tab:
     _copilot_root = default_store_path()
     _copilot_col1, _copilot_col2 = st.columns(2)
     with _copilot_col1:
-        st.markdown("**Collect one selected historical StatsBomb match**")
-        st.caption("This runs only when submitted. No FPL endpoint is called by this collector; keep the local data store private.")
-        with st.form("copilot_statsbomb_ingest"):
-            _ingest_competition = st.number_input("StatsBomb competition ID", min_value=1, value=1, step=1)
-            _ingest_season = st.number_input("StatsBomb season ID", min_value=1, value=1, step=1)
-            _ingest_fixture = st.number_input("StatsBomb match ID", min_value=1, value=1, step=1)
-            _ingest_clicked = st.form_submit_button("Fetch and store selected match")
-        if _ingest_clicked:
+        st.markdown("**Choose from the historical StatsBomb catalogue**")
+        st.caption("Catalogue lookup and match collection run only after you click. This source has selected historical coverage, not a live full Premier League feed.")
+        if st.button("Load available StatsBomb competitions", key="copilot_load_statsbomb_catalogue"):
             try:
-                _ingest_result = collect_match(
-                    StatsBombOpenDataAdapter(), _copilot_root,
-                    competition_id=int(_ingest_competition), season_id=int(_ingest_season),
-                    match_id=int(_ingest_fixture),
+                st.session_state["copilot_statsbomb_competitions"] = _cached_statsbomb_competitions()
+                st.success("StatsBomb competition catalogue loaded.")
+            except Exception as _catalogue_error:
+                st.error(f"Catalogue lookup failed: {type(_catalogue_error).__name__}: {_catalogue_error}")
+        _available_competitions = st.session_state.get("copilot_statsbomb_competitions", ())
+        _competition_seasons = [
+            (
+                int(_row["competition_id"]), int(_row["season_id"]),
+                str(_row.get("competition_name") or "Unknown competition"),
+                str(_row.get("season_name") or "Unknown season"),
+            )
+            for _row in _available_competitions
+            if isinstance(_row, dict)
+            and type(_row.get("competition_id")) is int and _row["competition_id"] > 0
+            and type(_row.get("season_id")) is int and _row["season_id"] > 0
+        ]
+        if _competition_seasons:
+            _selected_competition_season = st.selectbox(
+                "Competition and season", _competition_seasons,
+                format_func=lambda _item: f"{_item[2]} · {_item[3]} (IDs {_item[0]}/{_item[1]})",
+                key="copilot_statsbomb_competition_season",
+            )
+            try:
+                _match_catalogue = _cached_statsbomb_match_catalogue(
+                    _selected_competition_season[0], _selected_competition_season[1],
                 )
-                _cached_football_intelligence_snapshot.clear()
-                st.success(
-                    f"{_ingest_result.status.value}: {_ingest_result.observations} player observations; "
-                    f"duplicate={_ingest_result.duplicate}."
-                )
-                st.rerun()
-                for _ingest_warning in _ingest_result.warnings:
-                    st.warning(_ingest_warning)
-            except Exception as _ingest_error:
-                st.error(f"Selected match collection failed: {type(_ingest_error).__name__}: {_ingest_error}")
+                _local_coverage = {
+                    (str(_item["competition_id"]), str(_item["season_id"]), str(_item["fixture_id"])): _item
+                    for _item in _intelligence_snapshot.fixture_coverage
+                    if _item.get("source_id") == "statsbomb_open_data"
+                }
+                _catalogue_rows = []
+                for _match in _match_catalogue:
+                    _coverage_key = (
+                        str(_selected_competition_season[0]), str(_selected_competition_season[1]),
+                        str(_match["match_id"]),
+                    )
+                    _stored = _local_coverage.get(_coverage_key)
+                    _catalogue_rows.append({
+                        "Date": _match.get("match_date") or "UNKNOWN",
+                        "Match": f"{_match['home_team']} vs {_match['away_team']}",
+                        "Match ID": _match["match_id"],
+                        "Round": _match.get("match_week") or "UNKNOWN",
+                        "Source status": _match["match_status"],
+                        "Local status": _stored.get("collection_status", "NOT COLLECTED") if _stored else "NOT COLLECTED",
+                        "Stored observations": _stored.get("observation_count") if _stored else None,
+                    })
+                if _catalogue_rows:
+                    st.dataframe(pd.DataFrame(_catalogue_rows), width="stretch", hide_index=True)
+                _collectable = [
+                    _item for _item in _match_catalogue
+                    if _item["match_status"] in {"available", "completed"}
+                ]
+                if _collectable:
+                    _selected_match_id = st.selectbox(
+                        "Match to collect", [int(_item["match_id"]) for _item in _collectable],
+                        format_func=lambda _match_id: next(
+                            f"{_item.get('match_date') or 'UNKNOWN'} · {_item['home_team']} vs {_item['away_team']} · ID {_match_id}"
+                            for _item in _collectable if int(_item["match_id"]) == _match_id
+                        ),
+                        key="copilot_statsbomb_match_id",
+                    )
+                    if st.button("Fetch and store selected match", key="copilot_statsbomb_ingest"):
+                        try:
+                            _ingest_result = collect_match(
+                                StatsBombOpenDataAdapter(), _copilot_root,
+                                competition_id=_selected_competition_season[0],
+                                season_id=_selected_competition_season[1], match_id=_selected_match_id,
+                            )
+                            _cached_football_intelligence_snapshot.clear()
+                            st.success(
+                                f"{_ingest_result.status.value}: {_ingest_result.observations} player observations; "
+                                f"duplicate={_ingest_result.duplicate}."
+                            )
+                            for _ingest_warning in _ingest_result.warnings:
+                                st.warning(_ingest_warning)
+                            st.rerun()
+                        except Exception as _ingest_error:
+                            st.error(f"Selected match collection failed: {type(_ingest_error).__name__}: {_ingest_error}")
+                else:
+                    st.info("The selected catalogue season has no completed matches available to collect.")
+            except Exception as _catalogue_error:
+                st.error(f"Match catalogue lookup failed: {type(_catalogue_error).__name__}: {_catalogue_error}")
+        elif _available_competitions:
+            st.info("No usable competition and season entries were returned by the source catalogue.")
+        if _intelligence_snapshot.fixture_coverage:
+            st.caption("Local source coverage from the latest immutable revision per fixture.")
+            st.dataframe(pd.DataFrame(_intelligence_snapshot.fixture_coverage), width="stretch", hide_index=True)
     with _copilot_col2:
         st.markdown("**Verify a source-to-FPL identity**")
         st.caption("No name matching is performed. Confirm the historical identity and season yourself; uncertain links must remain unmapped.")
