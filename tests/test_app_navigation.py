@@ -346,9 +346,14 @@ class DashboardNavigationAppTests(unittest.TestCase):
             budget_source = next(item for item in app.selectbox if item.label == "Budget & transfer source")
             self.assertEqual(budget_source.value, "Auto-sync from FPL history")
             self.assertTrue(
-                any("Squad auto-check: every hour" in str(item.value) for item in app.caption),
+                any("Squad page re-checks" in str(item.value) for item in app.caption),
                 "The manager should be told when automatic squad refresh is active.",
             )
+            self.assertTrue(any("Squad data freshness" in str(item.value) for item in app.markdown))
+            self.assertTrue(any(
+                item.label == "I made a transfer that is not reflected in public FPL data yet"
+                for item in app.checkbox
+            ))
             risk = next(item for item in app.select_slider if item.label == "Risk appetite")
             self.assertEqual(risk.value, "Moderate")
 
