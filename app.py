@@ -50,6 +50,8 @@ from fpl_intelligence.copilot import (
 )
 from fpl_intelligence.ingest import collect_match
 from fpl_intelligence.sources.statsbomb_open_data import StatsBombOpenDataAdapter
+from fpl_intelligence.validation import evaluate_walk_forward
+from fpl_intelligence.validation_io import parse_walk_forward_csv, walk_forward_csv_template
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -3650,6 +3652,72 @@ with intelligence_tab:
             })
         st.caption(f"Capture queue and append-only evaluation ledger: {len(_saved_evaluations)} evaluation records.")
         st.dataframe(pd.DataFrame(_ledger_rows), width="stretch", hide_index=True)
+    st.divider()
+    st.subheader("Phase 5 · Candidate evaluation")
+    st.caption(
+        "Upload a user-provided, deadline-aligned CSV to compare one research candidate with the existing baseline. "
+        "This does not train a model, fetch FPL data, or change production forecasts."
+    )
+    st.download_button(
+        "Download empty Phase 5 CSV template",
+        data=walk_forward_csv_template(),
+        file_name="fpl_phase5_candidate_evaluation_template.csv",
+        mime="text/csv",
+        key="phase5_csv_template",
+    )
+    _phase5_upload = st.file_uploader(
+        "Upload candidate forecasts and outcomes CSV",
+        type=["csv"],
+        help="Required timestamps, player IDs, baseline/candidate/actual points, candidate version, and artifact SHA-256 are checked before scoring.",
+        key="phase5_candidate_csv",
+    )
+    if _phase5_upload is None:
+        st.info("NO_CANDIDATE_DATA · Upload a completed, verified file to run the walk-forward screen.")
+    else:
+        try:
+            _phase5_rows = parse_walk_forward_csv(_phase5_upload.getvalue())
+            _phase5_report = evaluate_walk_forward(_phase5_rows)
+            if _phase5_report.status == "NO_CANDIDATE_DATA":
+                st.info("NO_CANDIDATE_DATA · The uploaded template contains no forecast rows.")
+            else:
+                st.markdown(f"**Screen status: `{_phase5_report.status}`**")
+                st.write({
+                    "candidate version": _phase5_report.candidate_version,
+                    "candidate artifact SHA-256": _phase5_report.candidate_artifact_sha256,
+                    "seasons": _phase5_report.season_count,
+                    "Gameweeks": _phase5_report.gameweek_count,
+                    "player/Gameweek rows": _phase5_report.player_gameweek_rows,
+                    "promotion allowed": _phase5_report.promotion_allowed,
+                })
+                if _phase5_report.baseline_metrics and _phase5_report.candidate_metrics:
+                    st.dataframe(pd.DataFrame([
+                        {"Model": "Existing FPL baseline", **_phase5_report.baseline_metrics},
+                        {"Model": "Research candidate", **_phase5_report.candidate_metrics},
+                    ]), width="stretch", hide_index=True)
+                if _phase5_report.official_ep_next_metrics:
+                    st.caption("Official ep_next comparison uses only rows with verified pre-deadline timestamps.")
+                    st.write(_phase5_report.official_ep_next_metrics)
+                if _phase5_report.per_season:
+                    st.markdown("**Per-season results**")
+                    st.dataframe(pd.DataFrame([
+                        {
+                            "Season": _item["season"], "Gameweeks": _item["gameweeks"],
+                            "Rows": _item["players"],
+                            "Candidate MAE": _item["candidate"]["MAE"],
+                            "Baseline MAE": _item["baseline"]["MAE"],
+                            "Candidate RMSE": _item["candidate"]["RMSE"],
+                            "Baseline RMSE": _item["baseline"]["RMSE"],
+                        }
+                        for _item in _phase5_report.per_season
+                    ]), width="stretch", hide_index=True)
+                with st.expander("Screening reasons", expanded=bool(_phase5_report.gate_reasons)):
+                    for _reason in _phase5_report.gate_reasons:
+                        st.write(f"• {_reason}")
+                st.caption(
+                    "Even ELIGIBLE_FOR_HUMAN_REVIEW is a research screen only. Production promotion remains disabled."
+                )
+        except (ValueError, UnicodeError, OSError) as _phase5_error:
+            st.error(f"Candidate CSV could not be evaluated: {_phase5_error}")
     if _intelligence_snapshot.warnings:
         with st.expander("Data-quality warnings", expanded=False):
             for _warning in _intelligence_snapshot.warnings[:20]:
