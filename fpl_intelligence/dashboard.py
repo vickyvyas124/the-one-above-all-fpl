@@ -32,6 +32,7 @@ class DashboardSnapshot:
     analysis: AnalysisResult | None
     warnings: tuple[str, ...]
     observations: tuple[PlayerMatchObservation, ...] = ()
+    fixture_coverage: tuple[dict[str, Any], ...] = ()
 
 
 def default_store_path() -> Path:
@@ -114,6 +115,17 @@ def load_dashboard_snapshot(root: str | Path | None = None) -> DashboardSnapshot
     if len(ordered_latest) > MAX_FIXTURES:
         ordered_latest = ordered_latest[-MAX_FIXTURES:]
         warnings.append(f"Only the latest {MAX_FIXTURES} fixture revisions were loaded.")
+    fixture_coverage = tuple({
+        "source_id": str(manifest.get("source_id") or "unknown"),
+        "competition_id": str(manifest.get("competition_id") or "unknown"),
+        "season_id": str(manifest.get("season_id") or "unknown"),
+        "fixture_id": str(manifest.get("fixture_id") or "unknown"),
+        "match_date": manifest.get("match_date"),
+        "source_match_status": manifest.get("source_match_status"),
+        "collection_status": str(manifest.get("collection_status") or "unknown"),
+        "observation_count": manifest.get("observation_count"),
+        "retrieved_at_utc": retrieved or None,
+    } for retrieved, _, manifest in ordered_latest)
 
     observations: list[PlayerMatchObservation] = []
     statuses: dict[str, int] = {}
@@ -166,7 +178,7 @@ def load_dashboard_snapshot(root: str | Path | None = None) -> DashboardSnapshot
         state = "NO_ANALYZABLE_OBSERVATIONS" if latest else "NO_LOCAL_DATASET"
         return DashboardSnapshot(
             str(store), state, len(latest), len(latest), 0, 0, statuses, last_success,
-            None, tuple(warnings),
+            None, tuple(warnings), fixture_coverage=fixture_coverage,
         )
     try:
         result = analyze_observations(observations)
@@ -174,11 +186,11 @@ def load_dashboard_snapshot(root: str | Path | None = None) -> DashboardSnapshot
         warnings.append(f"Analysis validation failed: {type(exc).__name__}: {exc}")
         return DashboardSnapshot(
             str(store), "ANALYSIS_FAILED", len(latest), len(latest), len(observations),
-            0, statuses, last_success, None, tuple(warnings),
+            0, statuses, last_success, None, tuple(warnings), fixture_coverage=fixture_coverage,
         )
     state = "PARTIAL" if warnings else "READY"
     return DashboardSnapshot(
         str(store), state, len(latest), result.fixture_count, result.observation_count,
         result.analyzed_player_count, statuses, last_success, result, tuple(warnings),
-        tuple(observations),
+        tuple(observations), fixture_coverage,
     )

@@ -64,7 +64,7 @@ def _persist_fixture(root: Path) -> None:
         competition_id=2,
         season_id=27,
         match_id=9001,
-        match=None,
+        match={"match_id": 9001, "match_status": "available", "match_date": "2024-08-16"},
         events=(),
         lineups=(),
         documents={"events": raw},
@@ -93,6 +93,9 @@ class FootballIntelligenceDashboardTests(unittest.TestCase):
         self.assertEqual(snapshot.collection_status_counts, {"data_successfully_collected": 1})
         self.assertEqual(snapshot.last_data_retrieved_utc, "2024-08-17T00:00:00Z")
         self.assertIsNotNone(snapshot.analysis)
+        self.assertEqual(snapshot.fixture_coverage[0]["fixture_id"], "9001")
+        self.assertEqual(snapshot.fixture_coverage[0]["match_date"], "2024-08-16")
+        self.assertEqual(snapshot.fixture_coverage[0]["source_match_status"], "available")
 
     def test_rejects_paths_that_escape_the_local_store(self):
         with tempfile.TemporaryDirectory() as directory:
