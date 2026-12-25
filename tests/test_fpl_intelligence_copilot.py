@@ -12,6 +12,8 @@ from fpl_intelligence.copilot import (
     evaluate_user_observation,
     combine_assessments,
     list_evaluations,
+    list_manager_reported_outcomes,
+    list_verified_mappings,
     list_user_observations,
     record_user_observation,
     record_manager_reported_outcome,
@@ -61,10 +63,12 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
             self.root, text="I expect at least two shots in the target match.",
             author="manager", season="2024/2025", fpl_player_id=501,
             metric="shots", operator="at_least", threshold=2,
-            target_fixture_id="9001", **kwargs,
+            target_fixture_id="9001", source_id="statsbomb_open_data",
+            source_player_id="101", **kwargs,
         )
 
     def older_note(self):
+        self.mapping()
         with patch("fpl_intelligence.copilot._utc_now", return_value="2024-01-01T12:00:00+00:00"):
             return self.note()
 
@@ -76,6 +80,9 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
                 fpl_player_name="B", verified_by="manager", evidence="manual check", confirmed=False,
             )
         self.mapping()
+        mappings = list_verified_mappings(self.root)
+        self.assertEqual(len(mappings), 1)
+        self.assertEqual(mappings[0]["source_player_id"], "101")
         self.assertEqual(resolve_verified_mapping(
             self.root, source_id="statsbomb_open_data", season="2024/2025", source_player_id="101"), 501)
         self.assertIsNone(resolve_verified_mapping(
@@ -90,9 +97,14 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
                 evidence="Manually checked official player identity", confirmed=True,
             )
 
-    def test_note_is_immutable_and_unmapped_player_yields_insufficient_data(self):
+    def test_structured_note_requires_verified_mapping_and_exact_source_identity(self):
+        with self.assertRaisesRegex(ValueError, "matching verified season-specific player mapping"):
+            self.note()
+        self.mapping()
         note_id = self.note()
-        result = evaluate_user_observation(self.root, note_id, [observation()])
+        result = evaluate_user_observation(
+            self.root, note_id, [observation(source_player_id="202")],
+        )
         self.assertEqual(result["verdict"], "INSUFFICIENT_DATA")
         self.assertEqual(result["channel"], "AI_RULE_BASED")
         self.assertEqual(len(list_user_observations(self.root)), 1)
@@ -154,6 +166,7 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         self.assertEqual(result["evidence"][0]["evidence_type"], "MANAGER_REPORTED_UNVERIFIED")
         self.assertEqual(result["evidence"][0]["value"], 3)
         self.assertEqual(len(outcome_id), 64)
+        self.assertEqual(list_manager_reported_outcomes(self.root)[0]["note_id"], note_id)
 
     def test_manager_reported_outcome_requires_post_note_date_and_preserves_conflicts(self):
         note_id = self.older_note()
@@ -192,13 +205,16 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
         self.assertEqual(result["evidence"][0]["evidence_sha256"], "a" * 64)
 
     def test_structured_claim_requires_one_target_fixture(self):
+        self.mapping()
         with self.assertRaisesRegex(ValueError, "target one exact source fixture"):
             record_user_observation(
                 self.root, text="At least two shots", author="manager", season="2024/2025",
                 fpl_player_id=501, metric="shots", operator="at_least", threshold=2,
+                source_id="statsbomb_open_data", source_player_id="101",
             )
 
     def test_user_ai_and_combined_assessments_remain_separate_and_traceable(self):
+        self.mapping()
         note_id = self.note()
         user_id = record_user_assessment(self.root, note_id=note_id, verdict="AGREE")
         ai_result = evaluate_user_observation(self.root, note_id, [])

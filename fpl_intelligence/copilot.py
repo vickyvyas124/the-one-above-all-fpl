@@ -149,11 +149,24 @@ def resolve_verified_mapping(root: str | Path, *, source_id: str, season: str,
     return next(iter(ids)) if len(ids) == 1 else None
 
 
+def list_verified_mappings(root: str | Path) -> list[dict[str, Any]]:
+    """List exact, human-confirmed source identities for guided claim entry."""
+    mappings = []
+    for item in _read_records(root, "mappings"):
+        if item.get("status") == "VERIFIED":
+            mappings.append({"mapping_id": _record_id(item), **item})
+    return sorted(mappings, key=lambda item: (
+        item.get("season", ""), item.get("source_player_name", ""),
+        item.get("source_player_id", ""), item.get("source_id", ""),
+    ))
+
+
 def record_user_observation(
     root: str | Path, *, text: str, author: str, season: str,
     fpl_player_id: int | None = None, metric: str | None = None,
     operator: str | None = None, threshold: float | None = None,
-    target_fixture_id: str | None = None,
+    target_fixture_id: str | None = None, source_id: str | None = None,
+    source_player_id: str | None = None,
 ) -> str:
     """Save a human observation and optional structured claim immutably."""
     if not isinstance(text, str) or not text.strip() or not isinstance(author, str) or not author.strip():
@@ -161,7 +174,8 @@ def record_user_observation(
     if not isinstance(season, str) or not season.strip():
         raise ValueError("Season is required; use an explicit source season label.")
     structured = any(value is not None for value in (
-        metric, operator, threshold, fpl_player_id, target_fixture_id,
+        metric, operator, threshold, fpl_player_id, target_fixture_id, source_id,
+        source_player_id,
     ))
     claim = None
     if structured:
@@ -171,13 +185,23 @@ def record_user_observation(
             raise ValueError("Choose a supported measured metric and comparison operator.")
         if not isinstance(target_fixture_id, str) or not target_fixture_id.strip():
             raise ValueError("A structured claim must target one exact source fixture ID.")
+        if (not isinstance(source_id, str) or not source_id.strip()
+                or not isinstance(source_player_id, str) or not source_player_id.strip()):
+            raise ValueError("A structured claim requires one exact source player identity.")
+        if resolve_verified_mapping(
+            root, source_id=source_id.strip(), season=season.strip(),
+            source_player_id=source_player_id.strip(),
+        ) != fpl_player_id:
+            raise ValueError("A structured claim requires the matching verified season-specific player mapping.")
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
             raise ValueError("Claim threshold must be a finite nonnegative number.")
         if not math.isfinite(float(threshold)):
             raise ValueError("Claim threshold must be finite.")
         claim = {"fpl_player_id": fpl_player_id, "metric": metric,
                  "operator": operator, "threshold": float(threshold),
-                 "target_fixture_id": target_fixture_id.strip()}
+                 "target_fixture_id": target_fixture_id.strip(),
+                 "source_id": source_id.strip(),
+                 "source_player_id": source_player_id.strip()}
     record = {
         "schema_version": "1.0", "created_at_utc": _utc_now(), "author": author.strip(),
         "text": text.strip(), "season": season.strip(), "claim": claim,
@@ -260,7 +284,10 @@ def evaluate_user_observation(
         note_time = datetime.fromisoformat(str(note["created_at_utc"]).replace("Z", "+00:00"))
         for row in observations:
             if (row.season != note["season"] or row.source_id == ""
-                    or row.fixture_id != claim.get("target_fixture_id")):
+                    or row.fixture_id != claim.get("target_fixture_id")
+                    or (claim.get("source_id") and row.source_id != claim["source_id"])
+                    or (claim.get("source_player_id")
+                        and row.source_player_id != claim["source_player_id"])):
                 continue
             mapped = resolve_verified_mapping(
                 root, source_id=row.source_id, season=row.season,
@@ -335,6 +362,11 @@ def list_user_observations(root: str | Path) -> list[dict[str, Any]]:
 
 def list_evaluations(root: str | Path) -> list[dict[str, Any]]:
     return _read_records(root, "evaluations")
+
+
+def list_manager_reported_outcomes(root: str | Path) -> list[dict[str, Any]]:
+    """List private manager-reported outcomes without treating them as verified data."""
+    return _read_records(root, "manual_outcomes")
 
 
 def record_user_assessment(root: str | Path, *, note_id: str, verdict: str) -> str:

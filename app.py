@@ -40,6 +40,8 @@ from fpl_intelligence.copilot import (
     combine_assessments,
     evaluate_user_observation,
     list_evaluations,
+    list_manager_reported_outcomes,
+    list_verified_mappings,
     list_user_observations,
     record_user_assessment,
     record_manager_reported_outcome,
@@ -3421,40 +3423,83 @@ with intelligence_tab:
             int(_player["id"]): f"{_player.get('web_name', 'Unknown')} · ID {_player['id']}"
             for _player in players if isinstance(_player, dict) and _player.get("id") is not None
         }
-        with st.form("copilot_identity_mapping"):
-            _map_season = st.text_input("Source season label (exactly as in source data)", placeholder="2024/2025")
-            _map_source_player_id = st.text_input("Source player ID")
-            _map_source_player_name = st.text_input("Source player name")
-            _map_fpl_player_id = st.selectbox(
-                "FPL player", options=sorted(_fpl_identity_options),
-                format_func=lambda _pid: _fpl_identity_options[_pid],
+        _local_source_players = {}
+        for _row in _intelligence_snapshot.observations:
+            _identity_key = (_row.source_id, _row.season, _row.source_player_id)
+            _local_source_players.setdefault(
+                _identity_key,
+                {
+                    "label": f"{_row.player_name} · source ID {_row.source_player_id} · "
+                    f"{_row.season} · {_row.club}",
+                    "player_name": _row.player_name,
+                },
             )
-            _map_evidence = st.text_input("How did you verify this identity?")
-            _map_confirmed = st.checkbox("I manually verified this exact season-specific identity")
-            _map_clicked = st.form_submit_button("Save verified mapping")
-        if _map_clicked:
-            try:
-                record_verified_mapping(
-                    _copilot_root, source_id="statsbomb_open_data", season=_map_season,
-                    source_player_id=_map_source_player_id, fpl_player_id=int(_map_fpl_player_id),
-                    source_player_name=_map_source_player_name,
-                    fpl_player_name=_fpl_identity_options[int(_map_fpl_player_id)],
-                    verified_by="manager", evidence=_map_evidence, confirmed=_map_confirmed,
+        if _local_source_players and _fpl_identity_options:
+            with st.form("copilot_identity_mapping"):
+                _map_identity_key = st.selectbox(
+                    "Player from locally stored matches",
+                    options=sorted(_local_source_players),
+                    format_func=lambda _key: _local_source_players[_key]["label"],
                 )
-                st.success("Verified season-specific mapping saved.")
-            except (ValueError, OSError, CopilotStoreError) as _mapping_error:
-                st.error(f"Mapping not saved: {_mapping_error}")
-    st.markdown("**Add a human observation**")
+                _map_source_id, _map_season, _map_source_player_id = _map_identity_key
+                _map_source_player_name = _local_source_players[_map_identity_key]["player_name"]
+                _map_fpl_player_id = st.selectbox(
+                    "FPL player", options=sorted(_fpl_identity_options),
+                    format_func=lambda _pid: _fpl_identity_options[_pid],
+                )
+                _map_evidence = st.text_input("How did you verify this identity?")
+                _map_confirmed = st.checkbox("I manually verified this exact season-specific identity")
+                _map_clicked = st.form_submit_button("Save verified mapping")
+            if _map_clicked:
+                try:
+                    record_verified_mapping(
+                        _copilot_root, source_id=_map_source_id, season=_map_season,
+                        source_player_id=_map_source_player_id, fpl_player_id=int(_map_fpl_player_id),
+                        source_player_name=_map_source_player_name,
+                        fpl_player_name=_fpl_identity_options[int(_map_fpl_player_id)],
+                        verified_by="manager", evidence=_map_evidence, confirmed=_map_confirmed,
+                    )
+                    st.success("Verified season-specific mapping saved.")
+                    st.rerun()
+                except (ValueError, OSError, CopilotStoreError) as _mapping_error:
+                    st.error(f"Mapping not saved: {_mapping_error}")
+        else:
+            st.info("Collect a local match first to choose an exact source player identity for verification.")
+    st.markdown("**Guided observation capture**")
+    _local_identity_keys = set(_local_source_players)
+    _verified_mapping_options = [
+        _mapping for _mapping in list_verified_mappings(_copilot_root)
+        if (_mapping.get("source_id"), _mapping.get("season"), _mapping.get("source_player_id"))
+        in _local_identity_keys
+    ]
+    _mapping_by_id = {_mapping["mapping_id"]: _mapping for _mapping in _verified_mapping_options}
+    if not _verified_mapping_options:
+        st.caption("Collect a local match and verify one player identity to enable structured metric claims.")
     with st.form("copilot_observation_note"):
         _note_col1, _note_col2 = st.columns(2)
         with _note_col1:
             _note_author = st.text_input("Author", value="Manager")
-            _note_season = st.text_input("Source season", placeholder="2024/2025")
         with _note_col2:
-            _note_has_claim = st.checkbox("Attach a structured, testable metric claim")
-            _note_player_id = st.selectbox(
-                "Claimed FPL player", options=sorted(_fpl_identity_options),
-                format_func=lambda _pid: _fpl_identity_options[_pid], disabled=not _note_has_claim,
+            _note_has_claim = st.checkbox(
+                "Attach a structured, testable metric claim",
+                disabled=not bool(_verified_mapping_options),
+            )
+        _selected_mapping_id = None
+        _note_season = st.text_input("Source season", placeholder="2024/2025", disabled=_note_has_claim)
+        if _note_has_claim:
+            _selected_mapping_id = st.selectbox(
+                "Verified player identity", options=sorted(_mapping_by_id),
+                format_func=lambda _mapping_id: (
+                    f"{_mapping_by_id[_mapping_id]['source_player_name']} → "
+                    f"{_mapping_by_id[_mapping_id]['fpl_player_name']} · "
+                    f"{_mapping_by_id[_mapping_id]['season']}"
+                ),
+            )
+            _selected_mapping = _mapping_by_id[_selected_mapping_id]
+            _note_season = _selected_mapping["season"]
+            st.caption(
+                f"Exact source identity: {_selected_mapping['source_id']} / "
+                f"{_selected_mapping['source_player_id']} · FPL ID {_selected_mapping['fpl_player_id']}"
             )
         _note_text = st.text_area("Observation or hypothesis")
         _note_metric = _note_operator = _note_threshold = None
@@ -3472,16 +3517,18 @@ with intelligence_tab:
                 _note_threshold = st.number_input("Threshold", min_value=0.0, value=1.0, step=0.1)
             _note_target_fixture = st.text_input(
                 "Exact target StatsBomb match ID",
-                help="The evaluator only scores this fixture, and only when its source match date is after this note.",
+                help="Use the exact source match ID. The evaluator requires this player's post-note evidence from this fixture.",
             )
         _note_clicked = st.form_submit_button("Save private observation")
     if _note_clicked:
         try:
             _new_note_id = record_user_observation(
                 _copilot_root, text=_note_text, author=_note_author, season=_note_season,
-                fpl_player_id=int(_note_player_id) if _note_has_claim else None,
+                fpl_player_id=int(_selected_mapping["fpl_player_id"]) if _note_has_claim else None,
                 metric=_note_metric, operator=_note_operator, threshold=_note_threshold,
                 target_fixture_id=_note_target_fixture,
+                source_id=_selected_mapping["source_id"] if _note_has_claim else None,
+                source_player_id=_selected_mapping["source_player_id"] if _note_has_claim else None,
             )
             st.success(f"Observation saved · `{_new_note_id[:12]}`")
         except (ValueError, OSError, CopilotStoreError) as _note_error:
@@ -3577,20 +3624,31 @@ with intelligence_tab:
             _prior = _channels.get(_evaluation["channel"])
             if _prior is None or _evaluation.get("evaluated_at_utc", "") > _prior.get("evaluated_at_utc", ""):
                 _channels[_evaluation["channel"]] = _evaluation
+        _reported_outcome_note_ids = {
+            _outcome.get("note_id") for _outcome in list_manager_reported_outcomes(_copilot_root)
+        }
         _ledger_rows = []
         for _note_id, _note_record in _note_by_id.items():
             _claim = _note_record.get("claim") or {}
             _channels = _evaluation_by_note.get(_note_id, {})
+            _ai_record = _channels.get("AI_RULE_BASED", {})
+            _outcome_status = (
+                "NOTE ONLY" if not _claim else
+                "OUTCOME RECORDED" if (_note_id in _reported_outcome_note_ids
+                                        or _ai_record.get("evidence_count", 0)) else
+                "NEEDS OUTCOME"
+            )
             _ledger_rows.append({
                 "Observation": _note_record.get("text", "")[:80],
                 "Target fixture": _claim.get("target_fixture_id", "—"),
+                "Capture status": _outcome_status,
                 "Outcome evidence": _channels.get("AI_RULE_BASED", {}).get("evidence", [{}])[0].get("evidence_type", "—")
                 if _channels.get("AI_RULE_BASED", {}).get("evidence") else "—",
                 "USER": _channels.get("USER", {}).get("verdict", "PENDING"),
                 "AI rules": _channels.get("AI_RULE_BASED", {}).get("verdict", "PENDING"),
                 "COMBINED": _channels.get("COMBINED", {}).get("verdict", "PENDING"),
             })
-        st.caption(f"Append-only evaluation ledger: {len(_saved_evaluations)} records.")
+        st.caption(f"Capture queue and append-only evaluation ledger: {len(_saved_evaluations)} evaluation records.")
         st.dataframe(pd.DataFrame(_ledger_rows), width="stretch", hide_index=True)
     if _intelligence_snapshot.warnings:
         with st.expander("Data-quality warnings", expanded=False):
