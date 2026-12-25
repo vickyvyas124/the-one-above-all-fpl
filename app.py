@@ -6,6 +6,7 @@ import html
 import json
 import re
 import os
+import time
 from pathlib import Path
 import fpl_engine
 import fpl_learning
@@ -280,6 +281,28 @@ def get_entry_transfers(team_id):
         return payload if isinstance(payload, list) else None
     except Exception:
         return None
+
+
+def clear_manager_data_caches():
+    """Make the next render request fresh public manager and squad data."""
+    get_manager_profile.clear()
+    get_entry_picks.clear()
+    get_entry_history.clear()
+    get_entry_transfers.clear()
+
+
+@st.fragment(run_every="1h")
+def hourly_manager_data_refresh():
+    """Refresh official public squad inputs hourly while the dashboard stays open."""
+    now = time.monotonic()
+    last_refresh = st.session_state.get("manager_data_auto_refresh_at")
+    if last_refresh is None:
+        st.session_state["manager_data_auto_refresh_at"] = now
+    elif now - float(last_refresh) >= 3600:
+        clear_manager_data_caches()
+        st.session_state["manager_data_auto_refresh_at"] = now
+        st.rerun(scope="app")
+    st.caption("Squad auto-check: every hour while this dashboard is open. FPL may publish transfer changes later.")
 
 
 def infer_free_transfers(history_payload, bootstrap_events, upcoming_gw, transfer_rows=None):
@@ -662,13 +685,11 @@ with st.sidebar:
                                 help="If enabled, subtracts four points from the projected gain before ranking. A hit should only be considered for a clear multi-week advantage.")
     risk = st.select_slider("Risk appetite", options=["Conservative","Moderate","Aggressive"], value="Moderate",
                              help="Conservative favors established minutes; Moderate balances projected gain and differential upside; Aggressive gives more weight to low-ownership upside.")
+    hourly_manager_data_refresh()
     if st.button("↻ Refresh rank & squad", width="stretch"):
         get_trained_model_payload.clear()
         fpl_engine.TRAINED_MODEL = get_trained_model_payload()
-        get_manager_profile.clear()
-        get_entry_picks.clear()
-        get_entry_history.clear()
-        get_entry_transfers.clear()
+        clear_manager_data_caches()
         get_remote_forecast_log.clear()
         get_player_summary.clear()
         get_live_gameweek.clear()

@@ -345,6 +345,10 @@ class DashboardNavigationAppTests(unittest.TestCase):
             self.assertEqual(projection_horizon.value, 5)
             budget_source = next(item for item in app.selectbox if item.label == "Budget & transfer source")
             self.assertEqual(budget_source.value, "Auto-sync from FPL history")
+            self.assertTrue(
+                any("Squad auto-check: every hour" in str(item.value) for item in app.caption),
+                "The manager should be told when automatic squad refresh is active.",
+            )
             risk = next(item for item in app.select_slider if item.label == "Risk appetite")
             self.assertEqual(risk.value, "Moderate")
 
