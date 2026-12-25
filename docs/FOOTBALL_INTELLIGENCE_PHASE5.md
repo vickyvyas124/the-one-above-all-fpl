@@ -13,6 +13,8 @@
 
 This phase adds a reusable out-of-sample evaluator for a future candidate artifact. It compares a candidate and the existing FPL baseline on the same player/Gameweek cohort, and compares both with official `ep_next` where that value has a pre-deadline timestamp. It reports MAE, RMSE, bias, Spearman rank correlation, top-10/top-20 capture, season summaries, and per-Gameweek results.
 
+The Football Intelligence dashboard exposes this evaluator through a strict CSV upload. Its empty template contains the required fields and no example or fabricated records. The upload is evaluated in memory; no FPL data is fetched and no candidate is trained or stored. A passing screen remains `ELIGIBLE_FOR_HUMAN_REVIEW` only.
+
 Point-error metrics pool the common player/Gameweek rows. Rank and top-capture metrics are calculated within each Gameweek and macro-averaged across Gameweeks, so repeated player IDs across different weeks are not collapsed into one cross-week ranking.
 
 ## Leakage and cohort rules
