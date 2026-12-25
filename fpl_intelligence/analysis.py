@@ -162,16 +162,16 @@ def analyze_observations(
     rows = tuple(observations)
     for row in rows:
         validate_observation(row)
-    keys = [(row.source_id, row.source_player_id, row.fixture_id) for row in rows]
+    keys = [(row.source_id, row.season, row.source_player_id, row.fixture_id) for row in rows]
     if len(keys) != len(set(keys)):
         raise ValueError("Duplicate source/player/fixture observation; analysis stopped.")
 
-    mapping_by_source_player: dict[tuple[str, str], set[int]] = defaultdict(set)
-    mapped_player_by_source_id: dict[tuple[str, int], set[str]] = defaultdict(set)
+    mapping_by_source_player: dict[tuple[str, str, str], set[int]] = defaultdict(set)
+    mapped_player_by_source_id: dict[tuple[str, str, int], set[str]] = defaultdict(set)
     for row in rows:
         if row.fpl_player_id is not None:
-            mapping_by_source_player[(row.source_id, row.source_player_id)].add(row.fpl_player_id)
-            mapped_player_by_source_id[(row.source_id, row.fpl_player_id)].add(row.source_player_id)
+            mapping_by_source_player[(row.source_id, row.season, row.source_player_id)].add(row.fpl_player_id)
+            mapped_player_by_source_id[(row.source_id, row.season, row.fpl_player_id)].add(row.source_player_id)
     if any(len(values) > 1 for values in mapping_by_source_player.values()):
         raise ValueError("A source player maps to multiple FPL IDs; analysis stopped.")
     if any(len(values) > 1 for values in mapped_player_by_source_id.values()):
@@ -185,7 +185,7 @@ def analyze_observations(
     emerging_rows: list[tuple[str, str, str, tuple[str, ...], tuple[str, ...],
                               EvidenceQuality, str, int | None, str, tuple[str, ...], str | None]] = []
     skipped: dict[str, str] = {}
-    analyzed_players: set[tuple[str, str]] = set()
+    analyzed_players: set[tuple[str, str, str]] = set()
 
     for (source_id, player_id, season, club), player_rows in sorted(groups.items()):
         ordered = sorted(player_rows, key=lambda item: (item.match_date, item.fixture_id))
@@ -201,7 +201,7 @@ def analyze_observations(
             skipped[group_key] = "Not enough baseline matches for the configured comparison."
             continue
 
-        mapping = mapping_by_source_player.get((source_id, player_id), set())
+        mapping = mapping_by_source_player.get((source_id, season, player_id), set())
         fpl_player_id = next(iter(mapping)) if mapping else None
         name = ordered[-1].player_name
         period_metrics: dict[str, dict[str, object]] = {}
@@ -330,7 +330,7 @@ def analyze_observations(
             emerging_rows.append((source_id, name, player_id, rising_domains, trend_ids,
                                   quality, club, fpl_player_id, season, evidence_fixtures,
                                   source_timestamp))
-        analyzed_players.add((source_id, player_id))
+        analyzed_players.add((source_id, season, player_id))
 
     # Ranking is deliberately unweighted: number of rising attacking domains,
     # followed by stable name/source-ID tie breaks. No composite performance score.

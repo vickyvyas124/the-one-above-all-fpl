@@ -3,11 +3,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Protocol
 
-from .contract import CollectionStatus
-from .sources.statsbomb_open_data import MatchBundle, StatsBombOpenDataAdapter, SourceDataError
+from .contract import CollectionStatus, PlayerMatchObservation
+from .copilot import apply_verified_mappings
+from .sources.statsbomb_open_data import MatchBundle, SourceDataError
 from .storage import persist_bundle
+
+
+class FootballMatchAdapter(Protocol):
+    """Provider adapter contract for source-neutral match ingestion."""
+
+    def fetch_match_bundle(self, competition_id: int, season_id: int, match_id: int) -> MatchBundle: ...
+
+    def normalize_match(self, bundle: MatchBundle) -> Iterable[PlayerMatchObservation]: ...
 
 
 @dataclass(frozen=True)
@@ -19,9 +28,9 @@ class IngestResult:
     warnings: tuple[str, ...] = ()
 
 
-def collect_match(adapter: StatsBombOpenDataAdapter, store_root: str | Path, *,
+def collect_match(adapter: FootballMatchAdapter, store_root: str | Path, *,
                   competition_id: int, season_id: int, match_id: int) -> IngestResult:
-    """Fetch, validate, normalize and persist one StatsBomb match.
+    """Fetch, validate, identity-enrich and persist one provider match.
 
     Completed matches without published event or lineup files are recorded as
     unavailable/incomplete. Non-completed matches are not represented as zeros.
@@ -48,6 +57,7 @@ def collect_match(adapter: StatsBombOpenDataAdapter, store_root: str | Path, *,
                             str(receipt["manifest_path"]), (warning,))
     try:
         observations = adapter.normalize_match(bundle)
+        observations = apply_verified_mappings(store_root, observations)
     except (SourceDataError, ValueError, KeyError, TypeError) as exc:
         warning = f"Normalization failed: {type(exc).__name__}: {exc}"
         receipt = persist_bundle(store_root, bundle, (), status=CollectionStatus.ANALYSIS_FAILED.value,
@@ -56,7 +66,14 @@ def collect_match(adapter: StatsBombOpenDataAdapter, store_root: str | Path, *,
                             str(receipt["manifest_path"]), (warning,))
     incomplete = any(row.missing_fields for row in observations)
     status = CollectionStatus.DATA_INCOMPLETE if incomplete else CollectionStatus.DATA_COLLECTED
-    warnings = ("Some optional measurements are unknown; see each observation's missing_fields.",) if incomplete else ()
+    warnings = []
+    if incomplete:
+        warnings.append("Some optional measurements are unknown; see each observation's missing_fields.")
+    unmapped_count = sum(row.fpl_player_id is None for row in observations)
+    if unmapped_count:
+        warnings.append(
+            f"{unmapped_count} player observation(s) remain without a verified, exact-season FPL identity."
+        )
     receipt = persist_bundle(store_root, bundle, observations, status=status.value, warnings=warnings)
     return IngestResult(status, len(observations), bool(receipt["duplicate"]),
-                        str(receipt["manifest_path"]), warnings)
+                        str(receipt["manifest_path"]), tuple(warnings))

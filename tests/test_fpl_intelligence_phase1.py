@@ -7,6 +7,9 @@ import tempfile
 import unittest
 
 from fpl_intelligence.contract import CollectionStatus
+from fpl_intelligence.copilot import record_verified_mapping, record_verified_player_catalog
+from fpl_intelligence.dashboard import load_dashboard_snapshot
+from fpl_intelligence.identity import FPLCatalogPlayer
 from fpl_intelligence.ingest import collect_match
 from fpl_intelligence.sources.statsbomb_open_data import (
     SourceDataError,
@@ -91,6 +94,12 @@ def adapter_for(**kwargs):
 
 
 class FootballIntelligencePhase1Tests(unittest.TestCase):
+    def test_direct_adapter_mapping_rejects_non_exact_fpl_ids(self):
+        for invalid_id in (0, -1, 501.5, True):
+            with self.subTest(invalid_id=invalid_id):
+                with self.assertRaisesRegex(ValueError, "positive exact FPL IDs"):
+                    StatsBombOpenDataAdapter(player_id_map={"101": invalid_id})
+
     def test_match_catalogue_lists_exact_source_ids_and_status(self):
         catalogue = adapter_for().fetch_match_catalogue(1, 2)
         self.assertEqual(len(catalogue), 1)
@@ -141,6 +150,49 @@ class FootballIntelligencePhase1Tests(unittest.TestCase):
             result = collect_match(adapter, directory, competition_id=1, season_id=2, match_id=9001)
             self.assertEqual(result.status, CollectionStatus.DATA_INCOMPLETE)
             self.assertEqual(result.observations, 0)
+
+    def test_ingestion_uses_verified_registry_and_exact_season_catalogue(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            first_result = collect_match(
+                adapter_for(), directory, competition_id=1, season_id=2, match_id=9001,
+            )
+            first_manifest = json.loads(Path(first_result.manifest_path).read_text(encoding="utf-8"))
+            with gzip.open(Path(directory) / first_manifest["observations_path"], "rt", encoding="utf-8") as stream:
+                first_rows = [json.loads(line) for line in stream if line.strip()]
+            self.assertTrue(all(row["fpl_player_id"] is None for row in first_rows))
+            record_verified_player_catalog(
+                directory, season="2024/2025",
+                players=(FPLCatalogPlayer(501, "Player One", "Home FC", "Forward"),),
+                source_url="https://example.test/catalog.csv", source_note="Synthetic test catalogue",
+                verified_by="test reviewer", evidence="Test-only source confirmation", confirmed=True,
+            )
+            record_verified_mapping(
+                directory, source_id="statsbomb_open_data", season="2024/2025",
+                source_player_id="101", fpl_player_id=501, source_player_name="Player One",
+                fpl_player_name="Player One", verified_by="test reviewer",
+                evidence="Test-only exact identity confirmation", confirmed=True,
+            )
+            result = collect_match(adapter_for(), directory, competition_id=1, season_id=2, match_id=9001)
+            manifest = json.loads(Path(result.manifest_path).read_text(encoding="utf-8"))
+            self.assertNotEqual(first_manifest["revision_id"], manifest["revision_id"])
+            payload_path = Path(directory) / manifest["observations_path"]
+            with gzip.open(payload_path, "rt", encoding="utf-8") as stream:
+                rows = [json.loads(line) for line in stream if line.strip()]
+            by_source = {row["source_player_id"]: row for row in rows}
+            self.assertEqual(by_source["101"]["fpl_player_id"], 501)
+            self.assertIsNone(by_source["102"]["fpl_player_id"])
+            self.assertTrue(any("without a verified" in item for item in manifest["warnings"]))
+            snapshot = load_dashboard_snapshot(directory)
+            latest_by_source = {row.source_player_id: row for row in snapshot.observations}
+            self.assertEqual(latest_by_source["101"].fpl_player_id, 501)
+
+    def test_ingestion_drops_unregistered_adapter_id(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            result = collect_match(adapter_for(), directory, competition_id=1, season_id=2, match_id=9001)
+            manifest = json.loads(Path(result.manifest_path).read_text(encoding="utf-8"))
+            with gzip.open(Path(directory) / manifest["observations_path"], "rt", encoding="utf-8") as stream:
+                rows = [json.loads(line) for line in stream if line.strip()]
+            self.assertTrue(all(row["fpl_player_id"] is None for row in rows))
 
     def test_duplicate_event_id_fails_closed(self):
         events = EVENTS + [dict(EVENTS[0])]

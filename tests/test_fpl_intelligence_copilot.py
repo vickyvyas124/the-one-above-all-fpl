@@ -14,6 +14,9 @@ from fpl_intelligence.copilot import (
     list_evaluations,
     list_manager_reported_outcomes,
     list_verified_mappings,
+    list_verified_player_catalogs,
+    load_verified_player_catalog,
+    record_verified_player_catalog,
     list_user_observations,
     record_user_observation,
     record_manager_reported_outcome,
@@ -21,6 +24,7 @@ from fpl_intelligence.copilot import (
     record_verified_mapping,
     resolve_verified_mapping,
 )
+from fpl_intelligence.identity import FPLCatalogPlayer
 
 
 def observation(*, source_id="statsbomb_open_data", source_player_id="101", season="2024/2025",
@@ -45,6 +49,14 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        record_verified_player_catalog(
+            self.root, season="2024/2025",
+            players=(FPLCatalogPlayer(501, "Human Confirmed Player", "Club", "Forward"),
+                     FPLCatalogPlayer(502, "Another Player", "Other Club", "Midfielder")),
+            source_url="https://example.test/season-catalog.csv",
+            source_note="Synthetic test catalogue", verified_by="manager",
+            evidence="Test fixture only", confirmed=True,
+        )
 
     def tearDown(self):
         self.temp.cleanup()
@@ -96,6 +108,54 @@ class FootballIntelligenceCopilotTests(unittest.TestCase):
                 fpl_player_name="Human Confirmed Player", verified_by="manager",
                 evidence="Manually checked official player identity", confirmed=True,
             )
+
+    def test_mapping_rejects_ids_missing_from_exact_season_catalogue(self):
+        with self.assertRaisesRegex(ValueError, "exact season"):
+            record_verified_mapping(
+                self.root, source_id="statsbomb_open_data", season="2024/2025",
+                source_player_id="101", fpl_player_id=999, source_player_name="Source Name",
+                fpl_player_name="Unknown", verified_by="manager", evidence="Checked", confirmed=True,
+            )
+        self.assertIsNone(resolve_verified_mapping(
+            self.root, source_id="statsbomb_open_data", season="2025/2026", source_player_id="101"))
+
+    def test_catalogue_requires_confirmation_and_is_stored_with_provenance(self):
+        with self.assertRaisesRegex(ValueError, "explicitly confirmed"):
+            record_verified_player_catalog(
+                self.root, season="2025/2026", players=(FPLCatalogPlayer(601, "Player", "Club"),),
+                source_url="https://example.test/catalog.csv", source_note="Source export",
+                verified_by="manager", evidence="Checked", confirmed=False,
+            )
+        catalog = load_verified_player_catalog(self.root, "2024/2025")
+        self.assertEqual(catalog["season"], "2024/2025")
+        self.assertEqual({row.fpl_player_id for row in catalog["players"]}, {501, 502})
+        self.assertEqual(list_verified_player_catalogs(self.root)[0]["player_count"], 2)
+        self.assertIsNone(load_verified_player_catalog(self.root, "2025/2026"))
+
+    def test_verified_registry_mapping_is_applied_to_observations(self):
+        from fpl_intelligence.copilot import apply_verified_mappings
+
+        self.mapping()
+        rows = apply_verified_mappings(self.root, [observation()])
+        self.assertEqual(rows[0].fpl_player_id, 501)
+        unregistered = apply_verified_mappings(
+            self.root, [replace(observation(source_player_id="202"), fpl_player_id=999)]
+        )
+        self.assertIsNone(unregistered[0].fpl_player_id)
+
+    def test_registry_mapping_is_provider_neutral(self):
+        from fpl_intelligence.copilot import apply_verified_mappings
+
+        record_verified_mapping(
+            self.root, source_id="openplay_open_data", season="2024/2025",
+            source_player_id="openplay-77", fpl_player_id=501,
+            source_player_name="Source Name", fpl_player_name="Human Confirmed Player",
+            verified_by="manager", evidence="Provider ID checked", confirmed=True,
+        )
+        rows = apply_verified_mappings(self.root, [
+            observation(source_id="openplay_open_data", source_player_id="openplay-77")
+        ])
+        self.assertEqual(rows[0].fpl_player_id, 501)
 
     def test_structured_note_requires_verified_mapping_and_exact_source_identity(self):
         with self.assertRaisesRegex(ValueError, "matching verified season-specific player mapping"):

@@ -40,15 +40,19 @@ from fpl_intelligence.copilot import (
     combine_assessments,
     evaluate_user_observation,
     list_evaluations,
+    list_verified_player_catalogs,
     list_manager_reported_outcomes,
     list_verified_mappings,
+    load_verified_player_catalog,
     list_user_observations,
     record_user_assessment,
     record_manager_reported_outcome,
+    record_verified_player_catalog,
     record_user_observation,
     record_verified_mapping,
 )
 from fpl_intelligence.ingest import collect_match
+from fpl_intelligence.identity import parse_fpl_catalog_csv, suggest_mapping_candidates
 from fpl_intelligence.sources.statsbomb_open_data import StatsBombOpenDataAdapter
 from fpl_intelligence.validation import evaluate_walk_forward
 from fpl_intelligence.validation_io import parse_walk_forward_csv, walk_forward_csv_template
@@ -3420,11 +3424,10 @@ with intelligence_tab:
             st.dataframe(pd.DataFrame(_intelligence_snapshot.fixture_coverage), width="stretch", hide_index=True)
     with _copilot_col2:
         st.markdown("**Verify a source-to-FPL identity**")
-        st.caption("No name matching is performed. Confirm the historical identity and season yourself; uncertain links must remain unmapped.")
-        _fpl_identity_options = {
-            int(_player["id"]): f"{_player.get('web_name', 'Unknown')} · ID {_player['id']}"
-            for _player in players if isinstance(_player, dict) and _player.get("id") is not None
-        }
+        st.caption(
+            "Season catalogues are user-provided and manually attested. Candidate suggestions are advisory only; "
+            "names never resolve or save an identity without explicit approval."
+        )
         _local_source_players = {}
         for _row in _intelligence_snapshot.observations:
             _identity_key = (_row.source_id, _row.season, _row.source_player_id)
@@ -3434,9 +3437,42 @@ with intelligence_tab:
                     "label": f"{_row.player_name} · source ID {_row.source_player_id} · "
                     f"{_row.season} · {_row.club}",
                     "player_name": _row.player_name,
+                    "club": _row.club,
+                    "position": _row.position,
                 },
             )
-        if _local_source_players and _fpl_identity_options:
+        with st.expander("Add a verified season FPL ID catalogue", expanded=not bool(list_verified_player_catalogs(_copilot_root))):
+            st.caption(
+                "Upload a small CSV for one season with headers `fpl_player_id,player_name,club` and optional `position`. "
+                "No catalogue is bundled or fetched automatically. Only use a source you have verified and may store for this use."
+            )
+            with st.form("copilot_player_catalog_form"):
+                _catalog_upload = st.file_uploader("Season catalogue CSV", type=["csv"], key="copilot_player_catalog_csv")
+                _catalog_season = st.text_input("Catalogue season", placeholder="2024/2025")
+                _catalog_source_url = st.text_input("Catalogue source URL (HTTPS)")
+                _catalog_source_note = st.text_input("Source description")
+                _catalog_reviewer = st.text_input("Reviewer name (self-reported)")
+                _catalog_evidence = st.text_input("Verification evidence")
+                _catalog_confirmed = st.checkbox(
+                    "I verified this source is permitted for this use and these FPL IDs belong to this exact season"
+                )
+                _catalog_submit = st.form_submit_button("Save verified season catalogue")
+            if _catalog_submit:
+                try:
+                    if _catalog_upload is None:
+                        raise ValueError("Choose a season catalogue CSV first.")
+                    _catalog_players = parse_fpl_catalog_csv(_catalog_upload.getvalue().decode("utf-8-sig"))
+                    record_verified_player_catalog(
+                        _copilot_root, season=_catalog_season, players=_catalog_players,
+                        source_url=_catalog_source_url, source_note=_catalog_source_note,
+                        verified_by=_catalog_reviewer, evidence=_catalog_evidence,
+                        confirmed=_catalog_confirmed,
+                    )
+                    st.success(f"Verified catalogue saved for {_catalog_season.strip()} ({len(_catalog_players)} IDs).")
+                    st.rerun()
+                except (UnicodeDecodeError, ValueError, OSError, CopilotStoreError) as _catalog_error:
+                    st.error(f"Catalogue not saved: {_catalog_error}")
+        if _local_source_players:
             with st.form("copilot_identity_mapping"):
                 _map_identity_key = st.selectbox(
                     "Player from locally stored matches",
@@ -3444,22 +3480,46 @@ with intelligence_tab:
                     format_func=lambda _key: _local_source_players[_key]["label"],
                 )
                 _map_source_id, _map_season, _map_source_player_id = _map_identity_key
-                _map_source_player_name = _local_source_players[_map_identity_key]["player_name"]
+                _source_player = _local_source_players[_map_identity_key]
+                _season_catalog = load_verified_player_catalog(_copilot_root, _map_season)
+                if _season_catalog is None:
+                    st.warning("No unambiguous verified FPL player catalogue exists for this source season. Mapping approval is blocked.")
+                    _catalog_players_for_season = ()
+                    _fpl_options = [None]
+                else:
+                    _catalog_players_for_season = _season_catalog["players"]
+                    _candidate_suggestions = suggest_mapping_candidates(
+                        _source_player["player_name"], _source_player["club"],
+                        _source_player["position"], _catalog_players_for_season,
+                    )
+                    if _candidate_suggestions:
+                        st.caption("Possible candidates (not verified):")
+                        st.write("; ".join(
+                            f"{candidate.player_name} · ID {candidate.fpl_player_id} · {', '.join(reasons)}"
+                            for candidate, _score, reasons in _candidate_suggestions
+                        ))
+                    _fpl_options = [None] + sorted(player.fpl_player_id for player in _catalog_players_for_season)
+                _catalog_by_id = {player.fpl_player_id: player for player in _catalog_players_for_season}
                 _map_fpl_player_id = st.selectbox(
-                    "FPL player", options=sorted(_fpl_identity_options),
-                    format_func=lambda _pid: _fpl_identity_options[_pid],
+                    "FPL player (explicit selection required)", options=_fpl_options,
+                    format_func=lambda _pid: "Select a player" if _pid is None else (
+                        f"{_catalog_by_id[_pid].player_name} · {_catalog_by_id[_pid].club} · ID {_pid}"
+                    ),
                 )
-                _map_evidence = st.text_input("How did you verify this identity?")
+                _map_reviewer = st.text_input("Reviewer name (self-reported)")
+                _map_evidence = st.text_input("How did you verify this exact identity?")
                 _map_confirmed = st.checkbox("I manually verified this exact season-specific identity")
-                _map_clicked = st.form_submit_button("Save verified mapping")
+                _map_clicked = st.form_submit_button(
+                    "Save verified mapping", disabled=_season_catalog is None or _map_fpl_player_id is None,
+                )
             if _map_clicked:
                 try:
                     record_verified_mapping(
                         _copilot_root, source_id=_map_source_id, season=_map_season,
                         source_player_id=_map_source_player_id, fpl_player_id=int(_map_fpl_player_id),
-                        source_player_name=_map_source_player_name,
-                        fpl_player_name=_fpl_identity_options[int(_map_fpl_player_id)],
-                        verified_by="manager", evidence=_map_evidence, confirmed=_map_confirmed,
+                        source_player_name=_source_player["player_name"],
+                        fpl_player_name=_catalog_by_id[int(_map_fpl_player_id)].player_name,
+                        verified_by=_map_reviewer, evidence=_map_evidence, confirmed=_map_confirmed,
                     )
                     st.success("Verified season-specific mapping saved.")
                     st.rerun()
