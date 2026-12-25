@@ -346,9 +346,14 @@ class DashboardNavigationAppTests(unittest.TestCase):
             budget_source = next(item for item in app.selectbox if item.label == "Budget & transfer source")
             self.assertEqual(budget_source.value, "Auto-sync from FPL history")
             self.assertTrue(
-                any("Squad auto-check: every hour" in str(item.value) for item in app.caption),
+                any("Squad page re-checks" in str(item.value) for item in app.caption),
                 "The manager should be told when automatic squad refresh is active.",
             )
+            self.assertTrue(any("Squad data freshness" in str(item.value) for item in app.markdown))
+            self.assertTrue(any(
+                item.label == "I made a transfer that is not reflected in public FPL data yet"
+                for item in app.checkbox
+            ))
             risk = next(item for item in app.select_slider if item.label == "Risk appetite")
             self.assertEqual(risk.value, "Moderate")
 
@@ -380,7 +385,7 @@ class DashboardNavigationAppTests(unittest.TestCase):
             app = AppTest.from_file(str(app_path), default_timeout=60).run()
         self.assertFalse(app.exception, [item.message for item in app.exception])
         status_strip = next(item.value for item in app.markdown if "class='status-strip'" in str(item.value))
-        self.assertIn("unavailable · check public picks", status_strip)
+        self.assertIn("MANUAL CONFIRMATION NEEDED · GW", status_strip)
         verdict = next(item.value for item in app.tabs[0].markdown if "verdict-card" in str(item.value))
         self.assertIn("VERIFY DATA", verdict)
         self.assertIn("No example or saved squad is substituted", verdict)
@@ -396,7 +401,7 @@ class DashboardNavigationAppTests(unittest.TestCase):
             app = AppTest.from_file(str(app_path), default_timeout=60).run()
             self.assertFalse(app.exception, [item.message for item in app.exception])
             _status_strip = next(item.value for item in app.markdown if "class='status-strip'" in str(item.value))
-            self.assertIn("auto-reconstructed from GW1 · provisional until GW2 picks publish", _status_strip)
+            self.assertIn("RECONSTRUCTED FROM PUBLIC TRANSFERS · GW2", _status_strip)
             self.assertTrue(any(
                 {"Player", "Club"}.issubset(item.value.columns)
                 for item in app.tabs[2].dataframe

@@ -16,6 +16,12 @@ from fpl_lineup import published_lineup_from_picks, score_starting_xi, select_mo
 from fpl_chip_strategy import chip_half, chip_history_for_half, chip_planning_gameweeks
 from fpl_visuals import club_badge_url, player_headshot_urls, player_initials
 from fpl_squad import load_public_squad, validate_squad_ids
+from fpl_squad_freshness import (
+    choose_squad_status,
+    manager_refresh_interval,
+    should_refresh,
+    squad_diff,
+)
 from fpl_account import build_account_snapshot
 from fpl_account import parse_selling_price_import
 from fpl_transfer import (
@@ -113,28 +119,73 @@ def get_json(path):
     r.raise_for_status()
     return r.json()
 
+
+def _record_public_fetch(fetch_key, fetched_at_utc=None, error=None):
+    """Keep request metadata in this session; cached payloads keep their true fetch time."""
+    if "public_fpl_fetch_metadata" not in st.session_state:
+        st.session_state["public_fpl_fetch_metadata"] = {}
+    all_fetches = dict(st.session_state.get("public_fpl_fetch_metadata", {}))
+    row = dict(all_fetches.get(fetch_key, {}))
+    if fetched_at_utc:
+        row["last_success_at_utc"] = str(fetched_at_utc)
+        row["last_attempt_at_utc"] = str(fetched_at_utc)
+        row["last_attempt_status"] = "success"
+        row.pop("last_error", None)
+    else:
+        row["last_attempt_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        row["last_attempt_status"] = "failed"
+        if error:
+            row["last_error"] = str(error)[:160]
+    all_fetches[fetch_key] = row
+    st.session_state["public_fpl_fetch_metadata"] = all_fetches
+
+
+def _recorded_cached_payload(fetch_key, fetcher, *args):
+    try:
+        payload, fetched_at_utc = fetcher(*args)
+    except Exception as exc:
+        _record_public_fetch(fetch_key, error=type(exc).__name__)
+        raise
+    _record_public_fetch(fetch_key, fetched_at_utc=fetched_at_utc)
+    return payload
+
+
 @st.cache_data(ttl=60, show_spinner=False)
-def get_manager_profile(team_id):
+def _cached_manager_profile(team_id):
     """Short-cache public profile so rank/points refresh more frequently."""
     r = requests.get(f"{BASE}/entry/{int(team_id)}/", timeout=20,
                      headers={"User-Agent":"Mozilla/5.0 The-One-Above-All-FPL/2.9"})
     r.raise_for_status()
-    return r.json()
+    return r.json(), datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def get_manager_profile(team_id):
+    return _recorded_cached_payload(f"profile:{int(team_id)}", _cached_manager_profile, int(team_id))
 
 @st.cache_data(ttl=120, show_spinner=False)
-def get_entry_picks(team_id, gameweek):
+def _cached_entry_picks(team_id, gameweek):
     """Public picks for a specific Gameweek; may not expose editable picks before deadline."""
     r = requests.get(f"{BASE}/entry/{int(team_id)}/event/{int(gameweek)}/picks/",
                      timeout=20, headers={"User-Agent":"Mozilla/5.0 The-One-Above-All-FPL/2.9"})
     r.raise_for_status()
-    return r.json()
+    return r.json(), datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def get_entry_picks(team_id, gameweek):
+    return _recorded_cached_payload(
+        f"picks:{int(team_id)}:{int(gameweek)}", _cached_entry_picks, int(team_id), int(gameweek)
+    )
 
 @st.cache_data(ttl=120, show_spinner=False)
-def get_entry_history(team_id):
+def _cached_entry_history(team_id):
     r = requests.get(f"{BASE}/entry/{int(team_id)}/history/",
                      timeout=20, headers={"User-Agent":"Mozilla/5.0 The-One-Above-All-FPL/2.9"})
     r.raise_for_status()
-    return r.json()
+    return r.json(), datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def get_entry_history(team_id):
+    return _recorded_cached_payload(f"history:{int(team_id)}", _cached_entry_history, int(team_id))
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_trained_model_payload():
@@ -271,38 +322,49 @@ def fetch_history_signals(target_ids, cutoff_utc=None):
     return results
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_entry_transfers(team_id):
+def _cached_entry_transfers(team_id):
     """Public transfer history when the endpoint is accessible; may lag or change."""
     try:
         r = requests.get(f"{BASE}/entry/{int(team_id)}/transfers/", timeout=12,
                          headers={"User-Agent":"Mozilla/5.0 The-One-Above-All-FPL/2.9"})
         r.raise_for_status()
         payload = r.json()
-        return payload if isinstance(payload, list) else None
-    except Exception:
-        return None
+        return (payload if isinstance(payload, list) else None,
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                isinstance(payload, list), None if isinstance(payload, list) else "invalid payload")
+    except Exception as exc:
+        return None, None, False, type(exc).__name__
+
+
+def get_entry_transfers(team_id):
+    payload, fetched_at_utc, success, error = _cached_entry_transfers(int(team_id))
+    if success:
+        _record_public_fetch(f"transfers:{int(team_id)}", fetched_at_utc=fetched_at_utc)
+    else:
+        _record_public_fetch(f"transfers:{int(team_id)}", error=error)
+    return payload
 
 
 def clear_manager_data_caches():
     """Make the next render request fresh public manager and squad data."""
-    get_manager_profile.clear()
-    get_entry_picks.clear()
-    get_entry_history.clear()
-    get_entry_transfers.clear()
+    _cached_manager_profile.clear()
+    _cached_entry_picks.clear()
+    _cached_entry_history.clear()
+    _cached_entry_transfers.clear()
 
 
-@st.fragment(run_every="1h")
-def hourly_manager_data_refresh():
-    """Refresh official public squad inputs hourly while the dashboard stays open."""
+def hourly_manager_data_refresh(interval_seconds):
+    """Rerun the dashboard on its adaptive public squad refresh cadence."""
     now = time.monotonic()
-    last_refresh = st.session_state.get("manager_data_auto_refresh_at")
+    refresh_key = f"manager_data_auto_refresh_at_{int(team_id)}"
+    last_refresh = st.session_state.get(refresh_key)
     if last_refresh is None:
-        st.session_state["manager_data_auto_refresh_at"] = now
-    elif now - float(last_refresh) >= 3600:
-        clear_manager_data_caches()
-        st.session_state["manager_data_auto_refresh_at"] = now
+        st.session_state[refresh_key] = now
+    elif should_refresh(now, last_refresh, interval_seconds):
+        st.session_state[refresh_key] = now
         st.rerun(scope="app")
-    st.caption("Squad auto-check: every hour while this dashboard is open. FPL may publish transfer changes later.")
+    cadence = "every 10 minutes" if int(interval_seconds) <= 600 else "hourly"
+    st.caption(f"Squad page re-checks {cadence} while this dashboard is open. FPL may publish transfer changes later.")
 
 
 def infer_free_transfers(history_payload, bootstrap_events, upcoming_gw, transfer_rows=None):
@@ -685,7 +747,11 @@ with st.sidebar:
                                 help="If enabled, subtracts four points from the projected gain before ranking. A hit should only be considered for a clear multi-week advantage.")
     risk = st.select_slider("Risk appetite", options=["Conservative","Moderate","Aggressive"], value="Moderate",
                              help="Conservative favors established minutes; Moderate balances projected gain and differential upside; Aggressive gives more weight to low-ownership upside.")
-    hourly_manager_data_refresh()
+    control_deadline = control_next.get("deadline_time") if isinstance(control_next, dict) else None
+    _manager_refresh_interval = manager_refresh_interval(control_deadline)
+    st.fragment(run_every=f"{_manager_refresh_interval}s")(hourly_manager_data_refresh)(
+        _manager_refresh_interval
+    )
     if st.button("↻ Refresh rank & squad", width="stretch"):
         get_trained_model_payload.clear()
         fpl_engine.TRAINED_MODEL = get_trained_model_payload()
@@ -734,9 +800,27 @@ picks_sync_note = str(squad_load.get("reason", "Live squad unavailable. No examp
 squad_source = str(squad_load.get("source", "unavailable"))
 squad_recommendations_allowed = picks_sync_ok
 manual_purchase_price_overrides = {}
+manual_roster_confirmed = False
+roster_ids = []
+user_reported_change = st.sidebar.checkbox(
+    "I made a transfer that is not reflected in public FPL data yet",
+    key=f"reported_transfer_pending_{int(team_id)}_{int(gw)}",
+    help="Flags a possible unpublished change and keeps squad recommendations provisional until you confirm or correct the roster.",
+)
+_public_target_transfer_seen = any(
+    isinstance(row, dict) and str(row.get("event", "")) == str(gw)
+    for row in (control_transfers if isinstance(control_transfers, list) else [])
+)
+_reported_unpublished_change = bool(
+    user_reported_change and squad_source == "prior" and not _public_target_transfer_seen
+)
+if _reported_unpublished_change:
+    picks_sync_ok = False
+    squad_recommendations_allowed = False
+    picks_sync_note += " You reported a transfer that public FPL data does not show yet; confirm or correct the roster before using recommendations."
 if squad_load.get("available"):
     roster_ids = list(squad_load["player_ids"])
-    if squad_load.get("needs_confirmation"):
+    if squad_load.get("needs_confirmation") or _reported_unpublished_change:
         with st.sidebar:
             st.warning(picks_sync_note)
             st.caption("Prior published picks cannot prove that no current transfers, Wildcard or Free Hit changes are pending.")
@@ -795,21 +879,69 @@ if squad_load.get("available"):
             if _roster_confirmed and _manual_roster_valid:
                 roster_ids = [int(pid) for pid in _corrected_roster_ids]
                 squad_recommendations_allowed = True
+                manual_roster_confirmed = True
                 picks_sync_note += " Manager-confirmed roster; recommendations are provisional until current GW picks are published."
             else:
                 squad_recommendations_allowed = False
                 picks_sync_note += " Recommendations are withheld until you confirm or correct the roster."
 
-    for player_id in roster_ids:
-        player = elements_by_id[player_id]
-        full_name = (player.get("first_name", "") + " " + player.get("second_name", "")).strip()
-        squad_rows.append((full_name, pos_name(player, types), player.get("web_name", full_name), player_id))
-    if squad_load.get("needs_confirmation") and roster_ids != squad_load.get("player_ids"):
-        _prior_pick_by_id = {int(row["element"]): dict(row) for row in public_picks_for_display}
-        public_picks_for_display = [
-            {**_prior_pick_by_id.get(pid, {}), "element": pid, "position": position}
-            for position, pid in enumerate(roster_ids, 1)
-        ]
+squad_freshness_status, squad_freshness_action = choose_squad_status(
+    target_verified=bool(squad_load.get("target_verified")),
+    transfers_reconstructed=bool(squad_load.get("transfer_history_reconstructed")),
+    needs_confirmation=bool(squad_load.get("needs_confirmation")),
+    user_reported_change=_reported_unpublished_change,
+    public_target_transfer_seen=_public_target_transfer_seen,
+    manual_roster_confirmed=manual_roster_confirmed,
+)
+_player_names_by_id = {
+    int(player_id): str(player.get("web_name") or player_id)
+    for player_id, player in elements_by_id.items()
+}
+_squad_snapshot_key = f"observed_squad_ids_{int(team_id)}_{int(gw)}"
+_previous_squad_ids = st.session_state.get(_squad_snapshot_key)
+_current_squad_ids = list(roster_ids) if squad_load.get("available") else None
+squad_diff_note = squad_diff(_previous_squad_ids, _current_squad_ids, _player_names_by_id)
+if _current_squad_ids is not None:
+    st.session_state[_squad_snapshot_key] = list(_current_squad_ids)
+
+_latest_public_transfer = None
+if isinstance(control_transfers, list) and control_transfers:
+    _latest_public_transfer = max(
+        (row for row in control_transfers if isinstance(row, dict)),
+        key=lambda row: str(row.get("time") or ""), default=None,
+    )
+if _latest_public_transfer:
+    _transfer_out_id = _latest_public_transfer.get("element_out")
+    _transfer_in_id = _latest_public_transfer.get("element_in")
+
+    def _transfer_player_label(player_id):
+        try:
+            numeric_id = int(player_id)
+        except (TypeError, ValueError):
+            return "player unknown"
+        return _player_names_by_id.get(numeric_id, f"FPL ID {numeric_id}")
+
+    _latest_transfer_note = (
+        f"GW{_latest_public_transfer.get('event', '?')}: "
+        f"{_transfer_player_label(_transfer_out_id)} out, "
+        f"{_transfer_player_label(_transfer_in_id)} in · "
+        f"{_latest_public_transfer.get('time', 'time unavailable')}"
+    )
+elif control_transfer_history_available:
+    _latest_transfer_note = "No public transfers returned."
+else:
+    _latest_transfer_note = "Public transfer history unavailable."
+
+for player_id in roster_ids:
+    player = elements_by_id[player_id]
+    full_name = (player.get("first_name", "") + " " + player.get("second_name", "")).strip()
+    squad_rows.append((full_name, pos_name(player, types), player.get("web_name", full_name), player_id))
+if squad_load.get("needs_confirmation") and roster_ids != squad_load.get("player_ids"):
+    _prior_pick_by_id = {int(row["element"]): dict(row) for row in public_picks_for_display}
+    public_picks_for_display = [
+        {**_prior_pick_by_id.get(pid, {}), "element": pid, "position": position}
+        for position, pid in enumerate(roster_ids, 1)
+    ]
 
 # Pull player-level history for the current squad and a bounded pool of likely transfer targets.
 # The full pool still receives a transparent baseline projection; history enrichment is intentionally cached.
@@ -1070,6 +1202,28 @@ def _has_verified_selling_price(player_id):
             (player_id in purchase_price_current_ids and
              verified_player_price_tenths(purchase_price_by_id.get(player_id)) is not None))
 
+_public_fetch_metadata = st.session_state.get("public_fpl_fetch_metadata", {})
+_sync_pick_event = int(squad_load.get("baseline_gw", gw))
+_required_fetch_keys = [
+    f"profile:{int(team_id)}",
+    f"history:{int(team_id)}",
+    f"transfers:{int(team_id)}",
+    f"picks:{int(team_id)}:{_sync_pick_event}",
+]
+_verified_fetch_times = []
+for _fetch_key in _required_fetch_keys:
+    _fetch_timestamp = (_public_fetch_metadata.get(_fetch_key, {})
+                        if isinstance(_public_fetch_metadata, dict) else {})
+    _fetch_timestamp = _fetch_timestamp.get("last_success_at_utc") if isinstance(_fetch_timestamp, dict) else None
+    if isinstance(_fetch_timestamp, str):
+        try:
+            _verified_fetch_times.append(datetime.fromisoformat(_fetch_timestamp.replace("Z", "+00:00")))
+        except ValueError:
+            pass
+_last_successful_account_fetch = (
+    min(_verified_fetch_times) if len(_verified_fetch_times) == len(_required_fetch_keys) else None
+)
+
 account_snapshot = build_account_snapshot(
     manager_id=int(team_id), gameweek=int(gw),
     squad_ids=roster_ids if squad_load.get("available") else [],
@@ -1082,7 +1236,8 @@ account_snapshot = build_account_snapshot(
     free_transfers_verified=(auto_ft_confident if auto_controls else manual_ft_confirmed),
     prices_by_id={pid: purchase_price_by_id.get(pid) for pid in (roster_ids if squad_load.get("available") else [])},
     selling_prices_by_id=manual_sell_price_overrides,
-    synced_at=(datetime.now(timezone.utc) if all(control_sync_parts.values()) and squad_load.get("available") else None),
+    synced_at=(_last_successful_account_fetch
+               if all(control_sync_parts.values()) and squad_load.get("available") else None),
 )
 squad_recommendations_allowed = account_snapshot.recommendations_ready
 bank_tenths_current = account_snapshot.bank_tenths
@@ -1224,12 +1379,7 @@ else:
 
 _model_status = "Trained" if fpl_learning.validate_model(fpl_engine.TRAINED_MODEL) else "Fallback"
 _squad_source_status = (
-    f"verified public picks · GW{gw}" if squad_source == "current" else
-    f"auto-reconstructed from GW{squad_load.get('baseline_gw')} · provisional until GW{gw} picks publish"
-    if squad_source == "prior" and squad_recommendations_allowed else
-    f"last published GW{squad_load.get('baseline_gw')} · manual correction needed"
-    if squad_source == "prior" else
-    "unavailable · check public picks"
+    f"{squad_freshness_status} · GW{gw}"
 )
 if squad_source == "prior" and auto_controls and not squad_load.get("transfer_history_reconstructed"):
     _bank_state, _ft_state = "prior deadline · verify", "verify in FPL"
@@ -2384,6 +2534,37 @@ with model_tab:
     st.caption("Validation note: v3.0 weights are frozen during the test. All-player MAE, played-only MAE, expected-minutes error, EP-next benchmark error, Spearman correlation, top-10/top-20 capture, captain regret where a pre-deadline XI was logged, and five-Gameweek error are reported separately. Historical proxy results are kept separate from live pre-deadline validation.")
 
 with decide_tab:
+    def _fetch_time_label(fetch_key):
+        _meta = _public_fetch_metadata.get(fetch_key, {}) if isinstance(_public_fetch_metadata, dict) else {}
+        if not isinstance(_meta, dict):
+            return "Not checked"
+        _success = _meta.get("last_success_at_utc")
+        if _success:
+            return f"last successful fetch {_success}"
+        _attempt = _meta.get("last_attempt_at_utc")
+        if _attempt:
+            return f"no successful fetch · last attempt {_attempt}"
+        return "Not checked"
+
+    st.markdown("### Squad data freshness")
+    _freshness_columns = st.columns(2)
+    _freshness_columns[0].metric("Squad state", squad_freshness_status)
+    _freshness_columns[1].metric(
+        f"GW{int(gw)} picks",
+        "Published and validated" if squad_load.get("target_verified") else "Not verified / not published",
+    )
+    st.caption(f"Next action: {squad_freshness_action}")
+    st.caption(f"Latest public transfer: {_latest_transfer_note}")
+    st.caption(f"Squad changes since previous check in this session: {squad_diff_note}")
+    st.caption(
+        "FPL fetch times (UTC) · "
+        f"profile: {_fetch_time_label(f'profile:{int(team_id)}')} · "
+        f"history: {_fetch_time_label(f'history:{int(team_id)}')} · "
+        f"transfers: {_fetch_time_label(f'transfers:{int(team_id)}')} · "
+        f"GW{int(gw)} picks: {_fetch_time_label(f'picks:{int(team_id)}:{int(gw)}')}"
+    )
+    st.caption("The dashboard rechecks every 10 minutes inside 24 hours of the deadline, otherwise hourly while open. FPL may publish transfers later.")
+
     st.markdown(f"**Official account sync · GW{account_snapshot.gameweek}**  "
                 f"Squad: `{account_snapshot.squad_status}` · Budget: `{account_snapshot.budget_status}` · "
                 f"Free transfers: `{account_snapshot.free_transfers_status}`")
