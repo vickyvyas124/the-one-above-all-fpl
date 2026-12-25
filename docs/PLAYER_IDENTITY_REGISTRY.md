@@ -65,3 +65,13 @@ response bytes for the existing provenance checks.
 The registry does not change FPL forecasts, transfers, lineups, or captaincy.
 OpenPlay and Open Matchday adapters are not included; their data permission and
 provenance review remains a separate prerequisite.
+
+## Saved prediction outcome links
+
+A structured Co-Pilot claim may optionally name an exact FPL Gameweek and model
+version. The dashboard can then display a read-only match from the existing
+forecast log using exact season, Gameweek, FPL player ID, and model-version
+keys. It requires one unique snapshot created by the saved deadline. Missing,
+duplicate, or post-deadline snapshots are not treated as evidence. A blank
+actual remains pending; zero points is a recorded outcome. This view does not
+write to the forecast log or affect recommendations.
