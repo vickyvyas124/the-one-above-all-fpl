@@ -1412,8 +1412,8 @@ with st.expander("How decisions are made", expanded=False):
     - Current public picks are preferred. Before deadline, the last completed picks and complete public transfer history are used to reconstruct a provisional squad. Manual correction appears only if that evidence is missing, inconsistent or ambiguous.
     """)
 
-decide_tab, squad_tab, fixtures_tab, model_tab, intelligence_tab = st.tabs(
-    ["Decide", "Squad", "Fixtures", "Model", "Football Intelligence"]
+decide_tab, squad_tab, fixtures_tab, model_tab, intelligence_tab, copilot_tab, research_tab = st.tabs(
+    ["Decide", "Squad", "Fixtures", "Model", "Football Intelligence", "FPL Co-Pilot", "Research Lab"]
 )
 
 captain_pick = None
@@ -1444,7 +1444,7 @@ with squad_tab:
             f"<div class='rank-row'><span>Points earned this Gameweek</span><strong>{html.escape(str(gw_points_summary))}</strong></div>"
             f"<div class='rank-row'><span>Gameweek rank</span><strong>{html.escape(f'{gw_rank_summary:,}' if isinstance(gw_rank_summary,int) else str(gw_rank_summary))}</strong></div>"
             f"<div class='rank-row'><span>Overall-rank movement</span><strong>{html.escape(rank_change_label)}</strong></div>"
-            f"<div class='manager-overview-note'>Rank movement is calculated from the latest two Gameweek history entries with overall-rank values. If GW7 is not present in the public history yet, this will keep showing the newest available comparison until FPL publishes GW7's rank.</div>"
+            f"<div class='manager-overview-note'>Rank movement uses the latest two published Gameweek history entries.</div>"
             f"<div class='rank-row'><span>Team value</span><strong>{html.escape(value_text)}</strong></div>"
             "</div>",
             unsafe_allow_html=True
@@ -1472,25 +1472,6 @@ with squad_tab:
                 "<div class='manager-overview-note'>Previous season figures are final; current-season figures are a partial-season checkpoint. Use the same Gameweek checkpoint for a fair progress comparison.</div></div>",
                 unsafe_allow_html=True
             )
-        st.markdown(
-            "<div class='manager-panel'><div class='panel-heading'>Squad controls</div>"
-            f"<div class='rank-row'><span>Bank ({'auto' if auto_controls else 'manual'})</span><strong>{f'£{bank_m:.1f}m' if bank_m is not None else 'Unavailable'}</strong></div>"
-            f"<div class='rank-row'><span>Free transfers ({'estimated' if auto_controls else 'manual'})</span><strong>{free_transfers}</strong></div>"
-            f"<div class='rank-row'><span>Points horizon</span><strong>{horizon} GWs</strong></div>"
-            f"<div class='rank-row'><span>Fixture calendar</span><strong>{fixture_horizon} GWs</strong></div>"
-            f"<div class='rank-row'><span>Risk mode</span><strong>{html.escape(risk)}</strong></div>"
-            "</div>",
-            unsafe_allow_html=True
-        )
-        # Saved, non-live league rank is deliberately labelled as the last screenshot checkpoint.
-        st.markdown(
-            "<div class='manager-panel'><div class='panel-heading'>League tracking</div>"
-            "<div class='league-pill'><span>India league rank</span><strong>Not connected</strong></div>"
-            "<div class='manager-overview-note'>This release does not fetch India-league rank, so it avoids displaying an outdated saved number.</div>"
-            "</div>",
-            unsafe_allow_html=True
-        )
-
     with pitch_col:
         _latest_gw_label = latest_history.get("event", "—") if latest_history else "—"
         _lineup_source_label = (
@@ -2546,31 +2527,31 @@ with decide_tab:
             return f"no successful fetch · last attempt {_attempt}"
         return "Not checked"
 
-    st.markdown("### Squad data freshness")
-    _freshness_columns = st.columns(2)
-    _freshness_columns[0].metric("Squad state", squad_freshness_status)
-    _freshness_columns[1].metric(
-        f"GW{int(gw)} picks",
-        "Published and validated" if squad_load.get("target_verified") else "Not verified / not published",
-    )
-    st.caption(f"Next action: {squad_freshness_action}")
-    st.caption(f"Latest public transfer: {_latest_transfer_note}")
-    st.caption(f"Squad changes since previous check in this session: {squad_diff_note}")
-    st.caption(
-        "FPL fetch times (UTC) · "
-        f"profile: {_fetch_time_label(f'profile:{int(team_id)}')} · "
-        f"history: {_fetch_time_label(f'history:{int(team_id)}')} · "
-        f"transfers: {_fetch_time_label(f'transfers:{int(team_id)}')} · "
-        f"GW{int(gw)} picks: {_fetch_time_label(f'picks:{int(team_id)}:{int(gw)}')}"
-    )
-    st.caption("The dashboard rechecks every 10 minutes inside 24 hours of the deadline, otherwise hourly while open. FPL may publish transfers later.")
-
-    st.markdown(f"**Official account sync · GW{account_snapshot.gameweek}**  "
-                f"Squad: `{account_snapshot.squad_status}` · Budget: `{account_snapshot.budget_status}` · "
-                f"Free transfers: `{account_snapshot.free_transfers_status}`")
-    st.caption(f"Manager {account_snapshot.manager_id} · Bank source: {account_snapshot.bank_source} · "
-               f"Last successful account sync: {account_snapshot.synced_at_utc or 'Unavailable'} · "
-               f"Squad source: {squad_source}. Recommendations use this single {len(account_snapshot.squad_ids)}-player snapshot.")
+    with st.expander("Squad and account details", expanded=False):
+        st.markdown("### Squad data freshness")
+        _freshness_columns = st.columns(2)
+        _freshness_columns[0].metric("Squad state", squad_freshness_status)
+        _freshness_columns[1].metric(
+            f"GW{int(gw)} picks",
+            "Published and validated" if squad_load.get("target_verified") else "Not verified / not published",
+        )
+        st.caption(f"Next action: {squad_freshness_action}")
+        st.caption(f"Latest public transfer: {_latest_transfer_note}")
+        st.caption(f"Squad changes since previous check in this session: {squad_diff_note}")
+        st.caption(
+            "FPL fetch times (UTC) · "
+            f"profile: {_fetch_time_label(f'profile:{int(team_id)}')} · "
+            f"history: {_fetch_time_label(f'history:{int(team_id)}')} · "
+            f"transfers: {_fetch_time_label(f'transfers:{int(team_id)}')} · "
+            f"GW{int(gw)} picks: {_fetch_time_label(f'picks:{int(team_id)}:{int(gw)}')}"
+        )
+        st.caption("The dashboard rechecks every 10 minutes inside 24 hours of the deadline, otherwise hourly while open. FPL may publish transfers later.")
+        st.markdown(f"**Official account sync · GW{account_snapshot.gameweek}**  "
+                    f"Squad: `{account_snapshot.squad_status}` · Budget: `{account_snapshot.budget_status}` · "
+                    f"Free transfers: `{account_snapshot.free_transfers_status}`")
+        st.caption(f"Manager {account_snapshot.manager_id} · Bank source: {account_snapshot.bank_source} · "
+                   f"Last successful account sync: {account_snapshot.synced_at_utc or 'Unavailable'} · "
+                   f"Squad source: {squad_source}. Recommendations use this single {len(account_snapshot.squad_ids)}-player snapshot.")
     if not account_snapshot.recommendations_ready:
         st.warning("PROVISIONAL · Current legal 15-player squad is not verified. Squad-based lineup, bench and captain recommendations are withheld.")
     elif account_snapshot.squad_status == "PROVISIONAL":
@@ -3442,39 +3423,40 @@ with intelligence_tab:
     elif _intelligence_snapshot.status == "ANALYSIS_FAILED":
         st.error("The local observations failed identity or integrity validation; no insights are shown.")
     else:
-        _intelligence_top = st.columns(4)
-        _intelligence_top[0].metric("Store status", _intelligence_snapshot.status)
-        _intelligence_top[1].metric("Fixtures analyzed", _intelligence_snapshot.fixture_count)
-        _intelligence_top[2].metric("Player profiles", _intelligence_snapshot.analyzed_player_count)
-        _intelligence_top[3].metric(
-            "Evidence insights",
-            len(_intelligence_snapshot.analysis.insights) if _intelligence_snapshot.analysis else 0,
-        )
-        st.caption(
-            "Latest successful source retrieval: "
-            + (_intelligence_snapshot.last_data_retrieved_utc or "Unavailable")
-            + " · Analysis generated: "
-            + datetime.now(timezone.utc).isoformat(timespec="seconds")
-        )
-        if _intelligence_snapshot.collection_status_counts:
-            st.write("Collection status counts")
-            st.dataframe(
-                pd.DataFrame([
-                    {"Collection status": name, "Fixtures": count}
-                    for name, count in sorted(_intelligence_snapshot.collection_status_counts.items())
-                ]),
-                width="stretch", hide_index=True,
-            )
         _intelligence_result = _intelligence_snapshot.analysis
-        if _intelligence_result and _intelligence_result.metric_coverage:
-            st.write("Measured-data coverage")
-            st.dataframe(
-                pd.DataFrame([
-                    {"Indicator": name, "Coverage": f"{share:.0%}"}
-                    for name, share in sorted(_intelligence_result.metric_coverage.items())
-                ]),
-                width="stretch", hide_index=True,
+        _intelligence_top = st.columns(3)
+        _intelligence_top[0].metric("Fixtures analyzed", _intelligence_snapshot.fixture_count)
+        _intelligence_top[1].metric("Player profiles", _intelligence_snapshot.analyzed_player_count)
+        _intelligence_top[2].metric(
+            "Evidence insights",
+            len(_intelligence_result.insights) if _intelligence_result else 0,
+        )
+        with st.expander("Dataset and source details", expanded=False):
+            st.caption(f"Store status: {_intelligence_snapshot.status}")
+            st.caption(
+                "Latest successful source retrieval: "
+                + (_intelligence_snapshot.last_data_retrieved_utc or "Unavailable")
+                + " · Analysis generated: "
+                + datetime.now(timezone.utc).isoformat(timespec="seconds")
             )
+            if _intelligence_snapshot.collection_status_counts:
+                st.write("Collection status counts")
+                st.dataframe(
+                    pd.DataFrame([
+                        {"Collection status": name, "Fixtures": count}
+                        for name, count in sorted(_intelligence_snapshot.collection_status_counts.items())
+                    ]),
+                    width="stretch", hide_index=True,
+                )
+            if _intelligence_result and _intelligence_result.metric_coverage:
+                st.write("Measured-data coverage")
+                st.dataframe(
+                    pd.DataFrame([
+                        {"Indicator": name, "Coverage": f"{share:.0%}"}
+                        for name, share in sorted(_intelligence_result.metric_coverage.items())
+                    ]),
+                    width="stretch", hide_index=True,
+                )
         if _intelligence_result and _intelligence_result.emerging_opportunities:
             st.write("Exploratory emerging-player shortlist")
             st.caption(
@@ -3525,7 +3507,7 @@ with intelligence_tab:
                     "Source time": _insight.source_timestamp or "Unknown",
                 })
             st.dataframe(pd.DataFrame(_intelligence_rows[:200]), width="stretch", hide_index=True)
-    st.divider()
+with copilot_tab:
     st.subheader("FPL Co-Pilot · private observations")
     st.caption(
         "Notes and mapping records are append-only in the deployment's configured local store. "
@@ -4030,7 +4012,8 @@ with intelligence_tab:
         st.caption(f"Capture queue and append-only evaluation ledger: {len(_saved_evaluations)} evaluation records.")
         st.dataframe(pd.DataFrame(_ledger_rows), width="stretch", hide_index=True)
     st.divider()
-    st.subheader("Phase 5 · Candidate evaluation")
+with research_tab:
+    st.subheader("Research Lab · candidate evaluation")
     st.caption(
         "Upload a user-provided, deadline-aligned CSV to compare one research candidate with the existing baseline. "
         "This does not train a model, fetch FPL data, or change production forecasts."
