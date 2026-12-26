@@ -9,3 +9,4 @@
 {"at_utc":"2026-12-18T15:18:12+00:00","gameweek":16,"kind":"missed_capture_window","message":"The 24h capture window passed without a snapshot.","season":"2026-27"}
 {"at_utc":"2026-12-19T08:42:47+00:00","gameweek":16,"kind":"missed_capture_window","message":"The 6h capture window passed without a snapshot.","season":"2026-27"}
 {"at_utc":"2026-12-25T16:30:19+00:00","gameweek":17,"kind":"missed_capture_window","message":"The 24h capture window passed without a snapshot.","season":"2026-27"}
+{"at_utc":"2026-12-26T07:52:32+00:00","gameweek":17,"kind":"missed_capture_window","message":"The 6h capture window passed without a snapshot.","season":"2026-27"}
